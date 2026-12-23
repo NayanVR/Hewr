@@ -1,12 +1,13 @@
 {
   "compilerOptions": {
-    "target": "ES2023",
+    "target": "ES2024",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "jsx": "react-jsx",
     "types": ["node", "vite/client"],
     "typeRoots": ["./node_modules/@types", "./apps/web/node_modules"],
+    "paths": { "@/*": ["./apps/web/src/*"] },
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noEmit": true,

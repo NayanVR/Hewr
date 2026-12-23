@@ -1,0 +1,6 @@
+{
+  // For the shadcn CLI and editors. The whole repo is checked with the one in the root.
+  "extends": "../../tsconfig.json",
+  "compilerOptions": { "paths": { "@/*": ["./src/*"] } },
+  "include": ["src", "*.ts"]
+}

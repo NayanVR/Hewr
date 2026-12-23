@@ -1,102 +1,161 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+@import "./components/ui/shadcn.css";
+
+/* The design system. What each token is for, and the rules around them, are in DESIGN.md. */
 
 @font-face {
-  font-family: "IBM Plex Sans";
-  font-weight: 100 700;
+  font-family: "Mona Sans";
+  font-weight: 200 900;
   font-display: swap;
-  src: url("@fontsource-variable/ibm-plex-sans/files/ibm-plex-sans-latin-wght-normal.woff2") format("woff2");
+  src: url("@fontsource-variable/mona-sans/files/mona-sans-latin-wght-normal.woff2") format("woff2");
+}
+/* Accents and currency signs such as ₹. Only fetched when one is on screen. */
+@font-face {
+  font-family: "Mona Sans";
+  font-weight: 200 900;
+  font-display: swap;
+  src: url("@fontsource-variable/mona-sans/files/mona-sans-latin-ext-wght-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+1E00-1E9F, U+20A0-20C0, U+2113;
 }
 
-/* Soapstone: a green-grey frame, a white sheet for the user's own app, one green. */
+@custom-variant dark {
+  @media (prefers-color-scheme: dark) {
+    @slot;
+  }
+}
+
 :root {
   color-scheme: light dark;
-  --ground: light-dark(#edf1ee, #151816);
-  --sheet: light-dark(#ffffff, #1d211f);
-  --well: light-dark(#e2e8e4, #272c29);
-  --edge: light-dark(#d5ddd8, #333a36);
-  --control: light-dark(#b9c4bd, #4a534e);
-  --ink: light-dark(#141a17, #eaefec);
-  --muted: light-dark(#53605a, #a0aca5);
-  --accent: light-dark(#1d6b4f, #6fc3a0);
-  --on-accent: light-dark(#ffffff, #0d1f17);
-  --bad: light-dark(#b3261e, #f2a29b);
-  --bad-well: light-dark(#fbeae8, #3a2422);
+
+  /* The app on screen lends the window its colour. Home has none: tint 0. Both are set by Sidebar.tsx. */
+  --hue: 0;
+  --tint: 0;
+  --app: light-dark(oklch(0.5 calc(0.17 * var(--tint)) var(--hue)), oklch(0.8 calc(0.13 * var(--tint)) var(--hue)));
+
+  /* The frame, and what lies on it. */
+  --sidebar: light-dark(oklch(0.945 calc(0.018 * var(--tint)) var(--hue)), oklch(0.24 calc(0.03 * var(--tint)) var(--hue)));
+  --sidebar-foreground: var(--foreground);
+  --sidebar-muted: light-dark(oklch(0.46 0 0), oklch(0.76 0 0));
+  --sidebar-accent: light-dark(oklch(1 0 0 / 75%), oklch(1 0 0 / 10%));
+  --sidebar-hover: light-dark(oklch(0 0 0 / 5%), oklch(1 0 0 / 6%));
+
+  --background: light-dark(oklch(1 0 0), oklch(0.18 0 0));
+  --foreground: light-dark(oklch(0.19 0 0), oklch(0.96 0 0));
+  --card: light-dark(oklch(1 0 0), oklch(0.22 0 0));
+  --card-foreground: var(--foreground);
+  --popover: light-dark(oklch(1 0 0), oklch(0.235 0 0));
+  --popover-foreground: var(--foreground);
+  --primary: light-dark(oklch(0.19 0 0), oklch(0.97 0 0));
+  --primary-foreground: light-dark(oklch(0.99 0 0), oklch(0.17 0 0));
+  --secondary: light-dark(oklch(0.96 0 0), oklch(0.255 0 0));
+  --secondary-foreground: var(--foreground);
+  --muted: light-dark(oklch(0.965 0 0), oklch(0.25 0 0));
+  --muted-foreground: light-dark(oklch(0.49 0 0), oklch(0.72 0 0));
+  --accent: light-dark(oklch(0.955 0 0), oklch(0.29 0 0));
+  --accent-foreground: var(--foreground);
+  --destructive: light-dark(oklch(0.53 0.2 27), oklch(0.73 0.16 22));
+  --border: light-dark(oklch(0.915 0 0), oklch(1 0 0 / 10%));
+  --input: light-dark(oklch(0.86 0 0), oklch(1 0 0 / 17%));
+  --ring: light-dark(oklch(0.55 0 0), oklch(0.65 0 0));
+
+  --radius: 0.625rem;
+  --float: 0 1px 2px light-dark(oklch(0 0 0 / 5%), oklch(0 0 0 / 30%)), 0 8px 28px -8px light-dark(oklch(0 0 0 / 14%), oklch(0 0 0 / 60%));
 }
 
 @theme inline {
-  --font-sans: "IBM Plex Sans", system-ui, sans-serif;
-  --color-ground: var(--ground);
-  --color-sheet: var(--sheet);
-  --color-well: var(--well);
-  --color-edge: var(--edge);
-  --color-control: var(--control);
-  --color-ink: var(--ink);
+  --font-sans: "Mona Sans", system-ui, sans-serif;
+  --font-heading: var(--font-sans);
+  --color-app: var(--app);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-muted: var(--sidebar-muted);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-hover: var(--sidebar-hover);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
-  --color-on-accent: var(--on-accent);
-  --color-bad: var(--bad);
-  --color-bad-well: var(--bad-well);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.6);
+  --shadow-float: var(--float);
 }
 
 @layer base {
+  * {
+    @apply border-border outline-ring/60;
+  }
   html,
   body,
   #root {
     height: 100%;
   }
   body {
-    @apply bg-ground font-sans text-sm text-ink antialiased;
+    @apply bg-sidebar font-sans text-sm text-foreground antialiased transition-colors duration-500;
     overflow: hidden;
     user-select: none;
   }
   button {
     cursor: default;
   }
-  :focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
+  summary {
+    @apply flex w-fit items-center gap-1.5 rounded-sm;
+    &::before {
+      content: "";
+      @apply size-1.5 rotate-[-45deg] border-r-[1.5px] border-b-[1.5px] border-current transition-transform;
+    }
+    details[open] > &::before {
+      @apply rotate-45;
+    }
   }
-  ::placeholder {
-    color: var(--muted);
-    opacity: 1;
+  :focus-visible {
+    outline-width: 2px;
+    outline-style: solid;
+    outline-offset: 2px;
   }
 }
 
 @layer components {
-  .btn {
-    @apply inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-3 font-medium whitespace-nowrap transition-colors;
-    @apply hover:bg-well active:bg-edge disabled:pointer-events-none disabled:opacity-45;
-  }
-  .btn-icon {
-    @apply w-8 px-0;
-  }
-  .btn-line {
-    @apply border border-control bg-sheet;
-  }
-  .btn-main {
-    @apply bg-accent text-on-accent hover:bg-accent hover:brightness-110 active:bg-accent active:brightness-95;
-  }
-  .btn[aria-pressed="true"] {
-    @apply bg-well text-accent;
-  }
-  /* A panel that hangs from the button that opened it, in the browser's own top layer. */
-  .menu {
-    @apply m-0 mt-1.5 rounded-xl border border-edge bg-sheet p-0 text-ink shadow-lg;
-    position-area: bottom span-left;
-    position-try-fallbacks: flip-inline;
+  /* What the user works on lies on sheets, set into the coloured frame. Their corners are the window's (16px) less the 6px of frame,
+     so that the frame is as thick around a corner as along an edge. */
+  .sheet {
+    @apply overflow-hidden rounded-[10px] bg-background shadow-[0_0_0_1px_light-dark(oklch(0_0_0/5%),oklch(1_0_0/7%))];
   }
   [role="log"] {
     scrollbar-width: thin;
-    scrollbar-color: var(--control) transparent;
+    scrollbar-color: var(--input) transparent;
   }
   .selectable {
     user-select: text;
   }
 }
 
+/* An app's own tile. One lightness for every hue, so all of them carry dark letters. */
+.tile {
+  background: oklch(0.82 0.12 var(--hue));
+  color: oklch(0.27 0.07 var(--hue));
+}
+
 /* The mark is also the progress: one block, cut into an H as the work gets done. */
 .mark {
-  background: var(--accent);
+  background: currentColor;
   clip-path: polygon(0 0, 32% 0, 32% 47%, 68% 33%, 68% 0, 100% 0, 100% 100%, 68% 100%, 68% 57%, 32% 71%, 32% 100%, 0 100%);
   transition: clip-path 700ms cubic-bezier(0.6, 0, 0.1, 1);
 }
@@ -110,23 +169,31 @@
 .drag {
   -webkit-app-region: drag;
 }
-.drag :is(button, input, a, [popover]) {
+.drag :is(button, input, a) {
   -webkit-app-region: no-drag;
 }
-/* Room for the macOS window buttons. */
-.mac .titlebar {
-  padding-left: 84px;
+/* Room for the window's own buttons: over the sidebar on a Mac, unless it is folded away; top right elsewhere. */
+@media (width < 1100px) {
+  .mac .bar-first {
+    padding-left: 78px;
+  }
 }
-.win .titlebar {
-  padding-right: 144px;
+.win .bar-last {
+  padding-right: 140px;
 }
 
+/* Light passing over words: something is being worked on. */
 .working {
-  animation: working 1.6s ease-in-out infinite;
+  mask-image: linear-gradient(100deg, #000 40%, rgb(0 0 0 / 35%) 50%, #000 60%);
+  mask-size: 300% 100%;
+  animation: working 1.8s linear infinite;
 }
 @keyframes working {
-  50% {
-    opacity: 0.35;
+  from {
+    mask-position: 100% 0;
+  }
+  to {
+    mask-position: 0 0;
   }
 }
 
@@ -137,7 +204,7 @@
   ul + p,
   ol + p,
   p + ol {
-    margin-top: 0.6em;
+    margin-top: 0.7em;
   }
   ul {
     list-style: disc;
@@ -148,11 +215,11 @@
     padding-left: 1.4em;
   }
   li + li {
-    margin-top: 0.2em;
+    margin-top: 0.25em;
   }
   a {
-    color: var(--accent);
     text-decoration: underline;
+    text-underline-offset: 3px;
   }
   h1,
   h2,

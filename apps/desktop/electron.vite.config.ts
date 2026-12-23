@@ -22,5 +22,6 @@ export default defineConfig({
       rollupOptions: { external, input: resolve("src/preload.ts"), output: { format: "cjs", entryFileNames: "preload.cjs" } },
     },
   },
-  renderer: { ...web, root: resolve("../web"), build: { minify: true, rollupOptions: { input: resolve("../web/index.html") } } },
+  // The web config is bundled into this one, so its own folder is not known there.
+  renderer: { ...web, root: resolve("../web"), resolve: { alias: { "@": resolve("../web/src") } }, build: { minify: true, rollupOptions: { input: resolve("../web/index.html") } } },
 });

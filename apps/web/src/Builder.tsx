@@ -1,25 +1,40 @@
 import { type About, PreviewMessage } from "@hewr/contracts";
 import { Option, Schema } from "effect";
-import { ArrowLeft, ExternalLink, History, Monitor, MousePointerClick, RotateCw, Smartphone } from "lucide-react";
+import { ExternalLink, Monitor, MousePointerClick, RotateCw, Smartphone } from "lucide-react";
 import { type KeyboardEvent, type PointerEvent, useCallback, useEffect, useRef, useState } from "react";
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
+import { IconButton } from "@/components/icon-button.tsx";
+import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { api, attempt } from "./api.ts";
+import { AppSettings } from "./AppSettings.tsx";
 import { Chat } from "./Chat.tsx";
 import { Composer } from "./Composer.tsx";
-import { needsAttention } from "./Parts.tsx";
+import { Online } from "./Online.tsx";
 import { Preview } from "./Preview.tsx";
-import { goHome, isReady, refreshParts, renameProject, useApp } from "./store.ts";
+import { Bar } from "./Sidebar.tsx";
+import { chatOf, isReady, isRunning, refreshParts, useApp } from "./store.ts";
 import { Versions } from "./Versions.tsx";
-import { Yours } from "./Yours.tsx";
 
 const readMessage = Schema.decodeUnknownOption(PreviewMessage);
 const WIDTH = { min: 320, max: 640, start: 400, key: "chat-width" };
+const MODELS = [
+  { value: null, label: "Usual Claude" },
+  { value: "opus", label: "Opus" },
+  { value: "sonnet", label: "Sonnet" },
+  { value: "haiku", label: "Haiku" },
+] as const;
 const clamp = (n: number) => Math.min(WIDTH.max, Math.max(WIDTH.min, n));
 
 export function Builder() {
-  const project = useApp((s) => s.open!.project);
-  const running = useApp((s) => s.open!.running);
+  const project = useApp((s) => s.current!);
+  const page = useApp((s) => s.page);
+  const id = useApp((s) => s.open!.chat);
+  const chat = useApp(chatOf);
+  const running = useApp(isRunning);
+  const working = useApp((s) => s.open!.chats.filter((c) => c.running).length);
   const url = useApp((s) => s.open!.preview.url);
-  const attention = useApp((s) => needsAttention(s.parts));
   const root = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -58,10 +73,15 @@ export function Builder() {
     return () => window.removeEventListener("message", listen);
   }, []);
 
-  // Any finished change, or going back a version, may have changed what the app needs.
+  // What was pointed at, or went wrong, was in another chat's copy of the app.
   useEffect(() => {
-    if (!running) void refreshParts(project.id);
-  }, [running, project.id]);
+    setAbout(null);
+    setError(null);
+    setPicking(false);
+  }, [id]);
+
+  // Any chat that finishes may have changed what the app needs.
+  useEffect(() => void refreshParts(project), [working, project]);
 
   useEffect(() => {
     if (!picking) return;
@@ -72,17 +92,18 @@ export function Builder() {
 
   const send = useCallback(
     async (text: string, context?: About | null) => {
+      if (!id) return false;
       if (!isReady(useApp.getState().setup)) {
         useApp.setState({ setupOpen: true });
         return false;
       }
       const sent = await attempt(
-        api("chat.send", { id: project.id, text, ...(context ? { about: context } : {}) }).then(() => true),
+        api("chat.send", { chat: id, text, ...(context ? { about: context } : {}) }).then(() => true),
       );
       if (sent) setAbout(null);
       return sent ?? false;
     },
-    [project.id],
+    [id],
   );
 
   const fix = () =>
@@ -94,82 +115,40 @@ export function Builder() {
   return (
     <div
       ref={root}
-      className="flex h-full flex-col"
+      className="flex min-h-0 flex-1 flex-col"
       style={{ "--chat": `${clamp(Number(localStorage.getItem(WIDTH.key)) || WIDTH.start)}px` } as React.CSSProperties}
     >
-      <header className="titlebar drag flex h-12 shrink-0 items-center gap-1 px-2">
-        <button type="button" className="btn btn-icon" aria-label="Back to your apps" onClick={goHome}>
-          <ArrowLeft size={16} />
-        </button>
-        <h1 className="min-w-0 shrink">
-          <input
-            key={project.name}
-            aria-label="App name"
-            defaultValue={project.name}
-            maxLength={60}
-            className="selectable field-sizing-content h-8 max-w-full truncate rounded-md px-2 font-semibold outline-none hover:bg-well focus:bg-sheet"
-            onBlur={(e) => {
-              if (e.target.value.trim()) void renameProject(e.target.value.trim());
-              else e.target.value = project.name;
-            }}
-            onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-          />
-        </h1>
-        <span className="flex-1" />
-
-        <div className="hidden items-center gap-1 min-[760px]:flex">
-          <button type="button" className="btn btn-icon" aria-label="Computer size" title="Computer size" aria-pressed={!phone} onClick={() => setPhone(false)}>
-            <Monitor size={16} />
-          </button>
-          <button type="button" className="btn btn-icon" aria-label="Phone size" title="Phone size" aria-pressed={phone} onClick={() => setPhone(true)}>
-            <Smartphone size={16} />
-          </button>
-          <button type="button" className="btn btn-icon" aria-label="Reload the preview" title="Reload the preview" disabled={!url} onClick={() => setReloads((n) => n + 1)}>
-            <RotateCw size={16} />
-          </button>
-          <a
-            className={`btn btn-icon ${url ? "" : "pointer-events-none opacity-45"}`}
-            aria-label="Open in your browser"
-            title="Open in your browser"
-            aria-disabled={!url}
-            href={url ?? undefined}
-            target="_blank"
-            rel="noreferrer"
-          >
-            <ExternalLink size={16} />
-          </a>
-        </div>
-        <button type="button" className="btn" popoverTarget="versions">
-          <History size={16} /> Versions
-        </button>
-        <Versions />
-        <button type="button" className="btn btn-line mr-1" popoverTarget="yours">
-          What’s yours
-          {attention && (
-            <span className="size-2 rounded-full bg-bad">
-              <span className="sr-only">, something needs you</span>
-            </span>
-          )}
-        </button>
-        <Yours />
-      </header>
-
-      <div className="flex shrink-0 gap-1 px-2 pb-2 min-[760px]:hidden">
+      <div className={`${page === "build" ? "flex" : "hidden"} shrink-0 gap-1 pb-1.5 min-[760px]:hidden`}>
         {(["chat", "preview"] as const).map((name) => (
-          <button key={name} type="button" className="btn flex-1" aria-pressed={side === name} onClick={() => setSide(name)}>
+          <Button key={name} variant={side === name ? "secondary" : "ghost"} className="flex-1" aria-pressed={side === name} onClick={() => setSide(name)}>
             {name === "chat" ? "Chat" : "Preview"}
-          </button>
+          </Button>
         ))}
       </div>
 
-      <div className="flex min-h-0 flex-1 px-2 pb-2">
+      {page !== "build" && (
+        <main key={page} className="sheet flex min-h-0 flex-1 flex-col">
+          <Bar />
+          <div className="flex-1 overflow-y-auto">
+            <div className="mx-auto max-w-xl animate-in px-6 pt-8 pb-16 duration-300 fade-in-0 slide-in-from-bottom-2">{page === "online" ? <Online /> : page === "versions" ? <Versions /> : <AppSettings />}</div>
+          </div>
+        </main>
+      )}
+      {/* Only hidden while another page is open, so the preview keeps what was being done in it. */}
+      <div className={`${page === "build" ? "flex" : "hidden"} min-h-0 flex-1`}>
         <section
           aria-label="Chat"
-          className={`${side === "chat" ? "flex" : "hidden"} w-full min-w-0 flex-col min-[760px]:flex min-[760px]:w-(--chat) min-[760px]:shrink-0`}
+          className={`${side === "chat" ? "flex" : "hidden"} sheet w-full min-w-0 flex-col min-[760px]:flex min-[760px]:w-(--chat) min-[760px]:shrink-0`}
         >
-          <Chat onSend={send} />
+          <Bar>
+            <h1 className="min-w-0 flex-1 truncate px-2 font-semibold">{chat && (chat.title || "New chat")}</h1>
+          </Bar>
+          <Chat key={id} onSend={send} />
+          {chat?.unjoined && !running && <Unfinished key={`unfinished-${chat.id}`} chat={chat.id} />}
+          <div className="p-2.5 pt-0">
           <Composer
-            draftKey={`draft:${project.id}`}
+            key={`write-${id}`}
+            draftKey={`draft:${id}`}
             inputRef={input}
             label="Message"
             placeholder={running ? "Working on it. You can write what’s next." : "What should change?"}
@@ -177,38 +156,101 @@ export function Builder() {
             about={about?.label ?? null}
             onClearAbout={() => setAbout(null)}
             onSend={(text) => send(text, about)}
-            onStop={() => void attempt(api("chat.stop", { id: project.id }))}
+            onStop={() => void attempt(api("chat.stop", { chat: id! }))}
             tools={
-              <button
-                type="button"
-                className="btn px-2"
-                aria-pressed={picking}
-                disabled={!url}
-                onClick={() => {
-                  setSide("preview");
-                  pick(!picking);
-                }}
-              >
-                <MousePointerClick size={16} /> {picking ? "Click a part of your app" : "Point at something"}
-              </button>
+              <>
+                <Button
+                  variant="ghost"
+                  className="rounded-full text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
+                  aria-label="Point at something"
+                  aria-pressed={picking}
+                  disabled={!url}
+                  onClick={() => {
+                    setSide("preview");
+                    pick(!picking);
+                  }}
+                >
+                  <MousePointerClick /> <span className="@max-[340px]:hidden">{picking ? "Click a part of it" : "Point at something"}</span>
+                </Button>
+                <Select items={MODELS} value={chat?.model ?? null} disabled={!chat} onValueChange={(model) => void attempt(api("chat.update", { chat: id!, model }))}>
+                  <SelectTrigger
+                    aria-label="Which Claude works in this chat"
+                    className="rounded-full border-transparent text-muted-foreground hover:bg-muted dark:bg-transparent dark:hover:bg-muted"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent side="top" align="start" alignItemWithTrigger={false}>
+                    {MODELS.map((model) => (
+                      <SelectItem key={model.label} value={model.value}>
+                        {model.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </>
             }
           />
+          </div>
         </section>
         <Divider root={root} />
         <section
           aria-label="Preview"
-          className={`${side === "preview" ? "flex" : "hidden"} min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-edge bg-sheet min-[760px]:flex`}
+          className={`${side === "preview" ? "flex" : "hidden"} sheet min-w-0 flex-1 flex-col min-[760px]:flex`}
         >
+          <Bar menu={false} className="bar-last border-b">
+            <ToggleGroup aria-label="Size of the preview" spacing={0} value={[phone ? "phone" : "computer"]} onValueChange={([size]) => size && setPhone(size === "phone")}>
+              <ToggleGroupItem value="computer" aria-label="Computer size" title="Computer size" className="rounded-lg!">
+                <Monitor />
+              </ToggleGroupItem>
+              <ToggleGroupItem value="phone" aria-label="Phone size" title="Phone size" className="rounded-lg!">
+                <Smartphone />
+              </ToggleGroupItem>
+            </ToggleGroup>
+            <span className="flex-1" />
+            <IconButton label="Reload the preview" disabled={!url} onClick={() => setReloads((n) => n + 1)}>
+              <RotateCw />
+            </IconButton>
+            <IconButton label="Open in your browser" disabled={!url} onClick={() => window.open(url!, "_blank", "noreferrer")}>
+              <ExternalLink />
+            </IconButton>
+          </Bar>
           <Preview key={reloads} ref={frame} phone={phone} />
           {error && !running && (
-            <div role="alert" className="flex items-center gap-3 bg-bad-well py-2 pr-2 pl-4 text-bad">
+            <div role="alert" className="flex items-center gap-3 border-t py-2 pr-2 pl-4 font-medium text-destructive">
               <span className="flex-1">Something in your app isn’t working.</span>
-              <button type="button" className="btn btn-line text-ink" onClick={fix}>
-                Fix it
-              </button>
+              <Button onClick={fix}>Fix it</Button>
             </div>
           )}
         </section>
+      </div>
+    </div>
+  );
+}
+
+/** Claude was stopped, or cut off. Nothing half done goes into the app unless the user says so. */
+function Unfinished({ chat }: { chat: string }) {
+  return (
+    <div role="status" className="mx-2.5 mb-2 rounded-xl border px-3.5 py-3 leading-relaxed">
+      <p>This isn’t finished, so it isn’t in your app yet. Write to carry on, or choose:</p>
+      <div className="mt-2.5 flex flex-wrap gap-2">
+        <Button variant="outline" onClick={() => void attempt(api("chat.join", { chat }))}>
+          Add it as it is
+        </Button>
+        <AlertDialog>
+          <AlertDialogTrigger render={<Button variant="ghost" />}>Throw it away</AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Throw this work away?</AlertDialogTitle>
+              <AlertDialogDescription>What Claude did since your last message is deleted for good. Your app stays as it is.</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Keep it</AlertDialogCancel>
+              <Button variant="destructive" onClick={() => void attempt(api("chat.discard", { chat }))}>
+                Throw it away
+              </Button>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </div>
     </div>
   );
@@ -232,11 +274,12 @@ function Divider({ root }: { root: React.RefObject<HTMLDivElement | null> }) {
       aria-valuemax={WIDTH.max}
       aria-valuenow={width()}
       tabIndex={0}
-      className="hidden w-2 shrink-0 cursor-col-resize touch-none rounded min-[760px]:block"
+      className="hidden w-1.5 shrink-0 cursor-col-resize touch-none rounded min-[760px]:block"
       onPointerDown={(e: PointerEvent<HTMLDivElement>) => e.currentTarget.setPointerCapture(e.pointerId)}
       onPointerMove={(e: PointerEvent<HTMLDivElement>) => {
-        // The chat starts 8px in from the window, and the pointer sits mid-divider.
-        if (e.currentTarget.hasPointerCapture(e.pointerId)) resize(e.currentTarget, e.clientX - 12);
+        // Measured from where the chat starts, with the pointer mid-divider.
+        const left = e.currentTarget.previousElementSibling!.getBoundingClientRect().left;
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) resize(e.currentTarget, e.clientX - left - 3);
       }}
       onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => {
         const step = { ArrowLeft: -24, ArrowRight: 24 }[e.key];

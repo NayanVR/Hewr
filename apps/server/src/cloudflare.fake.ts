@@ -1,6 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { DatabaseSync } from "node:sqlite";
 
 /**
  * A pretend Cloudflare for tests, and for trying the parts screen by hand:
@@ -8,16 +9,33 @@ import type { AddressInfo } from "node:net";
  * Looser than the real one on purpose: it allows two things with the same name, so making duplicates is caught.
  */
 export type FakeThing = Record<string, unknown> & { name: string };
+export type FakeScript = { id: string; tags: string[]; modified_on: string; metadata: any; code: string | null; files: Record<string, string>; public: boolean };
 export const ACCOUNT = "0123456789abcdef0123456789abcdef";
 
 export async function fakeCloudflare(port = 0) {
   const stamp = "2026-01-01T00:00:00Z";
   const things = { database: new Map<string, FakeThing>(), queues: new Map<string, FakeThing>(), buckets: new Map<string, FakeThing>() };
+  const scripts = new Map<string, FakeScript>();
+  const files = new Map<string, { type: string; content: Buffer }>();
+  const databases = new Map<string, DatabaseSync>();
+  const consumers = new Map<string, { consumer_id: string; type: string; script_name: string }[]>();
   const fake = {
     url: "",
     things,
+    /** Apps put online, and the files sent for them, by hash. */
+    scripts,
+    files,
+    consumers,
+    subdomain: null as string | null,
+    /** What is in a database: real SQLite, kept in memory. */
+    database: (id: string) => {
+      if (!databases.has(id)) databases.set(id, new DatabaseSync(":memory:"));
+      return databases.get(id)!;
+    },
     account: ACCOUNT,
     requests: [] as string[],
+    /** What signing in gave last. Older ones no longer work, like at the real one. */
+    signedIn: { access: "", refresh: "", challenge: "", scope: "" },
     /** Called after something is made but before the answer is sent: where a crash hurts most. */
     onCreated: null as (() => Promise<void> | void) | null,
     /** Answer every request with this error instead. */
@@ -36,12 +54,92 @@ export async function fakeCloudflare(port = 0) {
     };
     const ok = (result: unknown) => answer(200, { success: true, errors: [], messages: [], result });
     const fail = (status: number, code: number, message: string) => answer(status, { success: false, errors: [{ code, message }], messages: [], result: null });
-    let raw = "";
-    for await (const chunk of request) raw += chunk;
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const raw = Buffer.concat(chunks).toString();
+    const form = () => new Response(Buffer.concat(chunks), { headers: { "content-type": request.headers["content-type"]! } }).formData();
     const url = new URL(request.url!, "http://x");
     fake.requests.push(`${request.method} ${url.pathname}`);
+    if (url.pathname === "/oauth2/auth") {
+      const { redirect_uri = "", state = "", code_challenge = "", scope = "" } = Object.fromEntries(url.searchParams);
+      Object.assign(fake.signedIn, { challenge: code_challenge, scope });
+      return void response.writeHead(302, { location: `${redirect_uri}?${new URLSearchParams({ code: "a-code", state })}` }).end();
+    }
+    if (url.pathname === "/oauth2/token") {
+      const sent = new URLSearchParams(raw);
+      const allowed =
+        sent.get("grant_type") === "refresh_token"
+          ? sent.get("refresh_token") === fake.signedIn.refresh
+          : sent.get("code") === "a-code" && createHash("sha256").update(sent.get("code_verifier") ?? "").digest("base64url") === fake.signedIn.challenge;
+      if (!allowed) return answer(400, { error: "invalid_grant", error_description: "The grant is invalid, expired or revoked." });
+      Object.assign(fake.signedIn, { access: `signed.in-${randomUUID()}.${randomUUID()}`, refresh: `again.${randomUUID()}` });
+      return answer(200, { access_token: fake.signedIn.access, refresh_token: fake.signedIn.refresh, expires_in: 3600, token_type: "bearer" });
+    }
+    if (url.pathname === "/oauth2/revoke") {
+      Object.assign(fake.signedIn, { access: "", refresh: "" });
+      return void response.writeHead(200).end();
+    }
+    const bearer = request.headers.authorization?.slice(7) ?? "";
+    if (bearer.startsWith("signed.in-") && bearer !== fake.signedIn.access) return fail(401, 10000, "Authentication error");
     if (fake.failWith) return fail(fake.failWith.status, fake.failWith.code, fake.failWith.message);
     if (url.pathname === "/accounts") return ok([{ id: fake.account, name: "My shop" }]);
+    const path = url.pathname.replace(`/accounts/${fake.account}`, "");
+    if (path === "/workers/scripts") return ok([...scripts.values()].map(({ id, tags, modified_on }) => ({ id, tags, modified_on })));
+    if (path === "/workers/subdomain") {
+      if (request.method === "PUT") fake.subdomain = JSON.parse(raw).subdomain;
+      return fake.subdomain ? ok({ subdomain: fake.subdomain }) : fail(404, 10007, "This account does not have a workers.dev subdomain");
+    }
+    if (path === "/workers/assets/upload") {
+      const session = JSON.parse(Buffer.from(request.headers.authorization!.slice(7), "base64").toString()) as { manifest: object };
+      for (const [hash, file] of await form()) {
+        files.set(hash, { type: (file as File).type, content: Buffer.from(await (file as File).text(), "base64") });
+      }
+      return ok({ jwt: Buffer.from(JSON.stringify({ ...session, done: true })).toString("base64") });
+    }
+    const script = /^\/workers\/scripts\/([^/]+)(\/.+)?$/.exec(path);
+    if (script) {
+      const [, id = "", rest] = script;
+      if (rest === "/assets-upload-session") {
+        const { manifest } = JSON.parse(raw) as { manifest: Record<string, { hash: string }> };
+        const missing = [...new Set(Object.values(manifest).map(({ hash }) => hash))].filter((hash) => !files.has(hash));
+        const jwt = Buffer.from(JSON.stringify({ manifest, done: missing.length === 0 })).toString("base64");
+        return ok({ jwt, buckets: missing.length ? [missing] : [] });
+      }
+      if (request.method === "PUT") {
+        const sent = await form();
+        const metadata = JSON.parse(await (sent.get("metadata") as File).text());
+        const { manifest, done } = JSON.parse(Buffer.from(metadata.assets.jwt, "base64").toString());
+        if (!done) return fail(400, 10000, "Files are missing");
+        const code = metadata.main_module ? await (sent.get(metadata.main_module) as File).text() : null;
+        const paths = Object.fromEntries(Object.entries<{ hash: string }>(manifest).map(([file, { hash }]) => [file, hash]));
+        scripts.set(id, { id, tags: metadata.tags, modified_on: stamp, metadata, code, files: paths, public: scripts.get(id)?.public ?? false });
+        return ok({ id, handlers: code ? ["fetch", ...(/\bqueue\(/.test(code) ? ["queue"] : [])] : [] });
+      }
+      if (!scripts.has(id)) return fail(404, 10007, "This Worker does not exist on your account.");
+      if (rest === "/subdomain") scripts.get(id)!.public = JSON.parse(raw).enabled;
+      else if (request.method === "DELETE") scripts.delete(id);
+      return ok(null);
+    }
+    const queue = /^\/queues\/([^/]+)\/consumers(?:\/(.+))?$/.exec(path);
+    if (queue) {
+      const list = consumers.get(queue[1]!) ?? [];
+      if (request.method === "POST") list.push({ consumer_id: randomUUID(), ...JSON.parse(raw) });
+      consumers.set(queue[1]!, request.method === "DELETE" ? list.filter((c) => c.consumer_id !== queue[2]) : list);
+      return ok(consumers.get(queue[1]!));
+    }
+    const asked = /^\/d1\/database\/([^/]+)\/query$/.exec(path);
+    if (asked) {
+      const db = fake.database(asked[1]!);
+      const { sql } = JSON.parse(raw) as { sql: string };
+      try {
+        if (/^select/i.test(sql)) return ok([{ results: db.prepare(sql).all() }]);
+        db.exec(`BEGIN; ${sql}\n; COMMIT`);
+        return ok([{ results: [] }]);
+      } catch (error) {
+        if (db.isTransaction) db.exec("ROLLBACK");
+        return fail(400, 7500, (error as Error).message);
+      }
+    }
     const match = /^\/accounts\/([^/]+)\/(?:d1\/(database)|(queues)|r2\/(buckets))(?:\/([^/]+))?$/.exec(url.pathname);
     if (!match || match[1] !== fake.account) return fail(404, 7003, "No route");
     const kind = (match[2] ?? match[3] ?? match[4]) as keyof typeof things;

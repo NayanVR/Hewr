@@ -28,7 +28,8 @@ const run = Effect.runPromise;
 const TOKEN = "test-token-0123456789-abcdefghij";
 
 before(async () => {
-  await run(cloudflare.connect(TOKEN));
+  // Signing in gives longer tokens than a key, with dots in them. OpenTofu and its plugin have to take those too.
+  await run(cloudflare.connect(`signed-in_${"a1B2".repeat(12)}.${"c3D4".repeat(12)}`, {}));
   await run(prepareTools);
 });
 after(() => {
@@ -193,10 +194,10 @@ test("problems are explained, with the raw error kept", async () => {
   await a.sync();
   fake.failWith = { status: 401, code: 10000, message: "Authentication error" };
   const refused = await run(parts.status(a.project));
-  assert.match(refused.problem!.text, /didn’t accept the key/);
+  assert.match(refused.problem!.text, /didn’t let Hewr in/);
   assert.match(refused.problem!.detail, /Authentication error/);
   assert.equal(refused.parts[0]!.state, "unknown");
-  assert.match((await run(parts.plan(a.project))).problem!.text, /didn’t accept/);
+  assert.match((await run(parts.plan(a.project))).problem!.text, /didn’t let/);
   fake.failWith = null;
   assert.match((await run(parts.connect(a.project, "short"))).problem!.text, /whole key/);
   assert.match(JSON.stringify(parts.history(a.project)), /Authentication error/);

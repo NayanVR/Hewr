@@ -1,14 +1,19 @@
+import type { ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import type { PreviewState } from "@hewr/contracts";
 import { Cause, Data, Deferred, Effect, Fiber, Semaphore } from "effect";
-import type { ProjectRow } from "./db.ts";
-import { nodeEnv, pnpmPath, serverRoot } from "./env.ts";
+import { dataDir, nodeEnv, pnpmPath, serverRoot } from "./env.ts";
+import { hasServer } from "../runtime/server.mjs";
 import { emit } from "./hub.ts";
+import { localReady, prepareLocal } from "./local.ts";
 import { exec, start, stopped } from "./proc.ts";
 
 export class PreviewFailed extends Data.TaggedError("PreviewFailed")<{ message: string }> {}
+
+/** What to run for an app: the folder of the chat that is on screen, always at the app's own port. */
+export type Target = { id: string; path: string; port: number };
 
 /** One attempt at a preview, from installing until it stops. `settled` is when there is nothing left to wait for. */
 type Running = { settled: Deferred.Deferred<void>; fiber: Fiber.Fiber<void> | null };
@@ -39,6 +44,10 @@ function set(id: string, phase: PreviewState["phase"], extra: Partial<PreviewSta
   emit(id, { t: "preview", preview: entry.state });
 }
 
+/** Says so on screen, unless there is an app on screen: packages for a running one are fetched quietly. */
+export const previewInstalling = (id: string) => void (entryOf(id).running || set(id, "installing"));
+export const previewFailed = (id: string, error: unknown) => set(id, "failed", { error: error instanceof Error ? error.message : String(error) });
+
 /** Get the app's packages. All apps share one store, so a second app costs links, not another download. */
 export const installPackages = Effect.fnUntraced(function* (cwd: string) {
   if (!pnpmPath) return yield* new PreviewFailed({ message: "The package manager is missing from this install of Hewr." });
@@ -62,11 +71,27 @@ const choosePort = Effect.fnUntraced(function* (preferred: number) {
   return yield* new PreviewFailed({ message: "No free port for the preview." });
 });
 
+/** What is typed into an app with a server while trying it out. Test information: the app online has its own. */
+export const previewData = (id: string) => join(dataDir, "preview", id);
+
+/** The app got a server while it was on screen, so the preview asks for something to run it on. */
+const provide = Effect.fnUntraced(function* (id: string, child: ChildProcess) {
+  const { state } = entryOf(id);
+  const wait = !localReady() && state.phase === "ready";
+  if (wait) set(id, "installing");
+  const answer = yield* prepareLocal.pipe(
+    Effect.map((path) => ({ path })),
+    Effect.catch((problem) => Effect.succeed({ error: `${problem.message} ${problem.detail}` })),
+  );
+  if (child.connected) child.send(answer);
+  if (wait && child.connected && entryOf(id).state.phase === "installing") set(id, "ready", { url: state.url });
+});
+
 /** Start the dev server and wait until it answers. It is stopped when the surrounding scope closes, however that happens. */
-const serve = Effect.fnUntraced(function* (project: ProjectRow, port: number) {
+const serve = Effect.fnUntraced(function* (project: Target, port: number) {
   const child = yield* Effect.acquireRelease(
     Effect.sync(() =>
-      start(process.execPath, [join(serverRoot, "runtime/preview.mjs"), String(port)], {
+      start(process.execPath, [join(serverRoot, "runtime/preview.mjs"), String(port), previewData(project.id)], {
         cwd: project.path,
         env: nodeEnv(),
         stdio: ["ignore", "ignore", "pipe", "ipc"],
@@ -81,7 +106,7 @@ const serve = Effect.fnUntraced(function* (project: ProjectRow, port: number) {
   const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
   yield* Effect.callback<void, PreviewFailed>((resume) => {
     const fail = (message: string) => resume(Effect.fail(new PreviewFailed({ message })));
-    child.once("message", () => resume(Effect.void));
+    child.on("message", (message) => (message === "server" ? void Effect.runFork(provide(project.id, child)) : resume(Effect.void)));
     child.once("error", (error) => fail(error.message));
     child.once("close", () => fail(stderr.trim() || "The preview stopped."));
   });
@@ -89,10 +114,14 @@ const serve = Effect.fnUntraced(function* (project: ProjectRow, port: number) {
 });
 
 /** A preview's whole life. It only ends by failing or by being interrupted, and either way the dev server goes with it. */
-const live = Effect.fnUntraced(function* (project: ProjectRow, settled: Deferred.Deferred<void>) {
+const live = Effect.fnUntraced(function* (project: Target, settled: Deferred.Deferred<void>) {
   if (!existsSync(join(project.path, "node_modules", ".modules.yaml"))) {
     set(project.id, "installing");
     yield* installPackages(project.path);
+  }
+  if (hasServer(project.path) && !localReady()) {
+    set(project.id, "installing");
+    yield* prepareLocal;
   }
   set(project.id, "starting");
   const port = yield* choosePort(project.port);
@@ -105,7 +134,7 @@ const live = Effect.fnUntraced(function* (project: ProjectRow, settled: Deferred
 }, Effect.scoped);
 
 /** Make sure the preview is running, and wait until it is up or has failed. Safe to call any time; concurrent calls share the work. */
-export const openPreview = (project: ProjectRow): Effect.Effect<void> =>
+export const openPreview = (project: Target): Effect.Effect<void> =>
   Effect.suspend(() => {
     const entry = entryOf(project.id);
     entry.usedAt = Date.now();
@@ -117,7 +146,7 @@ export const openPreview = (project: ProjectRow): Effect.Effect<void> =>
   });
 
 /** The preview outlives whoever asked for it, so it runs on its own. */
-function begin(project: ProjectRow, entry: Entry): Running {
+function begin(project: Target, entry: Entry): Running {
   const running: Running = { settled: Deferred.makeUnsafe(), fiber: null };
   entry.running = running;
   running.fiber = live(project, running.settled).pipe(
@@ -126,8 +155,7 @@ function begin(project: ProjectRow, entry: Entry): Running {
       Effect.sync(() => {
         if (entry.running !== running) return; // Closed on purpose.
         entry.running = null;
-        const error = Cause.squash(cause);
-        set(project.id, "failed", { error: error instanceof Error ? error.message : String(error) });
+        previewFailed(project.id, Cause.squash(cause));
       }),
     ),
     Effect.ensuring(Deferred.succeed(running.settled, undefined)),
@@ -146,7 +174,7 @@ export function closePreview(id: string) {
 const end = (running: Running | null) => running?.fiber && Effect.runFork(Fiber.interrupt(running.fiber));
 
 /** The new one is in place before the old one ends, so nobody waiting for this preview sees a moment without one. */
-export const restartPreview = (project: ProjectRow) =>
+export const restartPreview = (project: Target) =>
   Effect.suspend(() => {
     const entry = entryOf(project.id);
     const old = entry.running;
@@ -157,6 +185,7 @@ export const restartPreview = (project: ProjectRow) =>
   });
 
 const watchers = new Map<string, number>();
+export const watched = (id: string) => watchers.has(id);
 const LINGER = Number(process.env.HEWR_PREVIEW_LINGER_MS ?? 60_000);
 
 /** Someone is looking at this app, for as long as the scope is open. Once nobody has been for a minute, its preview stops. */

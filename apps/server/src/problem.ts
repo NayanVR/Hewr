@@ -11,7 +11,7 @@ export class Problem extends Data.TaggedError("Problem")<{ message: string; deta
 const KNOWN: [RegExp, string][] = [
   [/state lock/i, "An earlier change is still finishing. Try again in a minute."],
   [/\b10042\b|enable R2/i, "Cloudflare needs you to switch on file storage (R2) in your account first. It asks for a card, even while it’s free."],
-  [/authentication error|invalid api token|unauthorized|forbidden|\b(9109|10000|10001)\b/i, "Cloudflare didn’t accept the key. If it worked before, choose Disconnect and connect with a new one."],
+  [/authentication error|invalid api token|unauthorized|forbidden|\b(9109|10000|10001)\b/i, "Cloudflare didn’t let Hewr in. If it worked before, choose Disconnect and connect again."],
   [/no such host|dial tcp|fetch failed|ENOTFOUND|ECONN|timed? ?out|deadline exceeded/i, "Cloudflare couldn’t be reached. Check your internet connection and try again."],
   [/rate limit|too many requests|\b429\b/i, "Cloudflare is busy. Try again in a few minutes."],
   [/\b(limit|quota|maximum)\b/i, "Your Cloudflare plan has no room for another one."],

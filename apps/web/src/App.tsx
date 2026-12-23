@@ -1,14 +1,21 @@
-import { X } from "lucide-react";
 import { lazy, Suspense, useEffect } from "react";
+import { toast } from "sonner";
+import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { Home } from "./Home.tsx";
-import { Setup } from "./Setup.tsx";
-import { refreshProjects, refreshSetup, useApp } from "./store.ts";
+import { Sidebar } from "./Sidebar.tsx";
+import { refreshProjects, refreshSetup, useApp, workingIn } from "./store.ts";
 
 const loadBuilder = () => import("./Builder.tsx");
 const Builder = lazy(() => loadBuilder().then((m) => ({ default: m.Builder })));
+// Opened rarely, and everything in it is only needed there.
+const Setup = lazy(() => import("./Setup.tsx").then((m) => ({ default: m.Setup })));
 
 export function App() {
   const current = useApp((s) => s.current);
+  const online = useApp((s) => s.online);
+  // The open app reports for itself.
+  const working = useApp((s) => s.projects?.some((p) => p.id !== s.current && workingIn(p) > 0) ?? false);
 
   useEffect(() => {
     void refreshProjects();
@@ -18,48 +25,37 @@ export function App() {
     return () => cancelIdleCallback(idle);
   }, []);
 
-  return (
-    <>
-      {current ? (
-        <Suspense>
-          <Builder key={current} />
-        </Suspense>
-      ) : (
-        <Home />
-      )}
-      <Setup />
-      <Messages />
-    </>
-  );
-}
-
-function Messages() {
-  const notice = useApp((s) => s.notice);
-  const online = useApp((s) => s.online);
+  // ponytail: asks again while something is being built out of sight; stream the list if other computers ever change it.
+  useEffect(() => {
+    if (!working) return;
+    const timer = setInterval(refreshProjects, 2_000);
+    return () => clearInterval(timer);
+  }, [working]);
 
   useEffect(() => {
-    if (!notice) return;
-    const timer = setTimeout(() => useApp.setState({ notice: null }), 8_000);
-    return () => clearTimeout(timer);
-  }, [notice]);
+    if (online) return;
+    const id = toast.loading("Reconnecting…", { duration: Infinity });
+    return () => void toast.dismiss(id);
+  }, [online]);
 
   return (
-    <div role="status" className="pointer-events-none fixed inset-x-0 bottom-6 z-10 flex justify-center">
-      {(notice || !online) && (
-        <div className="pointer-events-auto flex items-center gap-3 rounded-lg bg-ink py-2 pr-2 pl-4 text-ground shadow-lg">
-          <span className="py-1">{notice ?? "Reconnecting…"}</span>
-          {notice && (
-            <button
-              type="button"
-              aria-label="Dismiss"
-              className="rounded p-1.5 hover:opacity-70"
-              onClick={() => useApp.setState({ notice: null })}
-            >
-              <X size={16} />
-            </button>
+    <TooltipProvider delay={400}>
+      <div className="flex h-full">
+        <Sidebar />
+        <div className="flex min-w-0 flex-1 flex-col p-1.5 min-[1100px]:pl-0">
+          {current ? (
+            <Suspense>
+              <Builder key={current} />
+            </Suspense>
+          ) : (
+            <Home />
           )}
         </div>
-      )}
-    </div>
+      </div>
+      <Suspense>
+        <Setup />
+      </Suspense>
+      <Toaster position="bottom-center" />
+    </TooltipProvider>
   );
 }

@@ -1,10 +1,14 @@
-import type { Project } from "@hewr/contracts";
-import { Ellipsis } from "lucide-react";
-import { useRef } from "react";
+import type { ListedProject } from "@hewr/contracts";
+import { Archive, ArchiveRestore, Copy, Ellipsis, FolderOpen, Pin, PinOff, Search, Settings2 } from "lucide-react";
+import { useRef, useState } from "react";
+import { AppTile } from "@/components/app-tile.tsx";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
 import { api, attempt } from "./api.ts";
 import { Composer, fill } from "./Composer.tsx";
-import { Mark } from "./Mark.tsx";
-import { isReady, openProject, refreshProjects, useApp } from "./store.ts";
+import { Bar } from "./Sidebar.tsx";
+import { copyProject, hasNews, isReady, openProject, updateProject, useApp, workingIn } from "./store.ts";
 
 const IDEAS = [
   ["Tiffin orders", "An order page for my tiffin service. People pick lunch or dinner, veg or non-veg, how many days, and leave their address. I want to see today’s orders in one list."],
@@ -28,16 +32,11 @@ export function Home() {
   };
 
   return (
-    <div className="flex h-full flex-col">
-      <header className="titlebar drag flex h-12 shrink-0 items-center gap-2 px-4">
-        <Mark size={16} />
-        <span className="font-semibold">Hewr</span>
-        <span className="flex-1" />
-        <Account />
-      </header>
-      <main className="mr-2 mb-2 ml-2 flex-1 overflow-y-auto rounded-2xl border border-edge bg-sheet">
-        <div className="mx-auto max-w-2xl px-6 pt-[12vh] pb-16">
-          <h1 className="mb-5 text-[28px] leading-tight font-semibold tracking-tight">What do you want to make?</h1>
+    <main className="sheet flex min-h-0 flex-1 flex-col">
+      <Bar />
+      <div className="flex-1 overflow-y-auto">
+        <div className="mx-auto max-w-2xl px-6 pt-[10vh] pb-16">
+          <h1 className="mb-6 text-[32px] leading-tight font-semibold tracking-[-0.03em]">What do you want to make?</h1>
           <Composer
             large
             draftKey="draft:home"
@@ -46,89 +45,119 @@ export function Home() {
             placeholder="Say it the way you’d explain it to a friend: who it’s for, and what they do with it."
             onSend={start}
           />
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <span className="mr-1 text-muted">Start from an idea</span>
+          <div className="mt-4 flex flex-wrap items-center gap-1.5">
+            <span className="mr-1.5 text-muted-foreground">Start from an idea</span>
             {IDEAS.map(([name, text]) => (
-              <button key={name} type="button" className="btn btn-line" onClick={() => fill(input.current, text)}>
+              <Button key={name} variant="secondary" className="rounded-full px-3" onClick={() => fill(input.current, text)}>
                 {name}
-              </button>
+              </Button>
             ))}
           </div>
 
-          {projects && projects.length > 0 && (
-            <section className="mt-14">
-              <h2 className="mb-2 text-base font-semibold">Your apps</h2>
-              <ul>
-                {projects.map((project) => (
-                  <Row key={project.id} project={project} />
-                ))}
-              </ul>
-            </section>
-          )}
+          {projects && projects.length > 0 && <Apps projects={projects} />}
           {projects?.length === 0 && (
-            <p className="mt-14 max-w-[52ch] leading-relaxed text-muted">
+            <p className="mt-14 max-w-[52ch] leading-relaxed text-muted-foreground">
               Everything you make is saved in a folder called Hewr on this computer. It’s yours to keep, copy or hand to
               someone else.
             </p>
           )}
         </div>
-      </main>
-    </div>
-  );
-}
-
-function Account() {
-  const setup = useApp((s) => s.setup);
-  if (!setup) return null;
-  const plan = setup.plan ? ` ${setup.plan[0]!.toUpperCase()}${setup.plan.slice(1)}` : "";
-  return (
-    <button type="button" className="btn" onClick={() => useApp.setState({ setupOpen: true })}>
-      {!isReady(setup) ? "Finish setting up" : setup.via === "api-key" ? "Using your API key" : `Using your Claude${plan} plan`}
-    </button>
-  );
-}
-
-function Row({ project }: { project: Project }) {
-  const menu = `menu-${project.id}`;
-  const close = () => document.getElementById(menu)?.hidePopover();
-  return (
-    <li className="group -mx-3 flex items-center rounded-lg hover:bg-ground">
-      <button type="button" className="flex min-w-0 flex-1 items-baseline gap-4 px-3 py-3 text-left" onClick={() => openProject(project)}>
-        <span className="min-w-0 flex-1">
-          <span className="block truncate font-medium">{project.name}</span>
-          <span className="block truncate text-muted">{project.lastRequest}</span>
-        </span>
-        <time className="shrink-0 text-muted tabular-nums" dateTime={new Date(project.updatedAt).toISOString()}>
-          {ago(project.updatedAt)}
-        </time>
-      </button>
-      <button type="button" className="btn btn-icon mr-1 text-muted" aria-label={`More for ${project.name}`} popoverTarget={menu}>
-        <Ellipsis size={16} />
-      </button>
-      <div id={menu} popover="auto" className="menu w-64 p-1">
-        <button
-          type="button"
-          className="btn w-full justify-start"
-          onClick={() => {
-            close();
-            void attempt(api("projects.reveal", { id: project.id }));
-          }}
-        >
-          Show its folder
-        </button>
-        <button
-          type="button"
-          className="btn w-full justify-start"
-          onClick={async () => {
-            close();
-            await attempt(api("projects.forget", { id: project.id }));
-            void refreshProjects();
-          }}
-        >
-          Remove from this list
-        </button>
-        <p className="px-3 pt-1 pb-2 text-xs leading-relaxed text-muted">Removing keeps the folder, and anything in your Cloudflare account.</p>
       </div>
+    </main>
+  );
+}
+
+/** Below this many, looking is quicker than searching. */
+const SEARCH_FROM = 6;
+
+function Apps({ projects }: { projects: readonly ListedProject[] }) {
+  const [search, setSearch] = useState("");
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = projects.filter(({ name, lastRequest }) => words.every((word) => `${name} ${lastRequest}`.toLowerCase().includes(word)));
+  const current = found.filter((project) => !project.archived);
+  const away = found.filter((project) => project.archived);
+  return (
+    <section className="mt-14">
+      <div className="mb-2 flex h-8 items-center gap-4">
+        <h2 className="flex-1 text-base font-semibold">Your apps</h2>
+        {projects.length >= SEARCH_FROM && (
+          <label className="relative w-56">
+            <Search size={14} className="absolute top-2.25 left-2.5 text-muted-foreground" />
+            <Input type="search" aria-label="Search your apps" placeholder="Search" className="selectable pl-8" value={search} onChange={(e) => setSearch(e.target.value)} />
+          </label>
+        )}
+      </div>
+      <ul>
+        {current.map((project) => (
+          <Row key={project.id} project={project} />
+        ))}
+      </ul>
+      {search && found.length === 0 && <p className="text-muted-foreground">No app matches “{search}”.</p>}
+      {away.length > 0 && (
+        <details key={String(words.length > 0)} open={words.length > 0} className="mt-4">
+          <summary className="text-muted-foreground">Put away ({away.length})</summary>
+          <ul className="mt-2">
+            {away.map((project) => (
+              <Row key={project.id} project={project} />
+            ))}
+          </ul>
+        </details>
+      )}
+    </section>
+  );
+}
+
+function Row({ project }: { project: ListedProject }) {
+  const working = workingIn(project);
+  return (
+    <li className="group -mx-3 flex items-center rounded-xl transition-colors hover:bg-muted">
+      <button type="button" className="flex min-w-0 flex-1 items-center gap-3.5 rounded-xl px-3 py-2.5 text-left" onClick={() => openProject(project)}>
+        <AppTile name={project.name} order={project.order} className="size-10 rounded-xl text-base" />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-1.5 font-medium">
+            <span className="truncate">{project.name}</span>
+            {hasNews(project) && (
+              <span className="size-2 shrink-0 rounded-full bg-foreground">
+                <span className="sr-only">, something new</span>
+              </span>
+            )}
+            {project.pinned && <Pin size={13} aria-label="Pinned" className="shrink-0 text-muted-foreground" />}
+          </span>
+          <span className="block truncate text-muted-foreground">{project.lastRequest}</span>
+        </span>
+        {working > 0 ? (
+          <span className="working shrink-0 font-medium">{working === 1 ? "Working…" : `${working} chats working…`}</span>
+        ) : (
+          <time className="shrink-0 text-muted-foreground tabular-nums" dateTime={new Date(project.updatedAt).toISOString()}>
+            {ago(project.updatedAt)}
+          </time>
+        )}
+      </button>
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<Button variant="ghost" size="icon" className="mr-2 text-muted-foreground" aria-label={`More for ${project.name}`} />}>
+          <Ellipsis />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-48">
+          {!project.archived && (
+            <DropdownMenuItem onClick={() => void updateProject(project, { pinned: !project.pinned })}>
+              {project.pinned ? <PinOff /> : <Pin />} {project.pinned ? "Unpin" : "Pin to the top"}
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem onClick={() => openProject(project, "settings")}>
+            <Settings2 /> Settings
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={() => void copyProject(project.id)}>
+            <Copy /> Make a copy
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={() => void attempt(api("projects.reveal", { id: project.id }))}>
+            <FolderOpen /> Show its folder
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={() => void updateProject(project, { archived: !project.archived })}>
+            {project.archived ? <ArchiveRestore /> : <Archive />} {project.archived ? "Bring back" : "Put away"}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </li>
   );
 }

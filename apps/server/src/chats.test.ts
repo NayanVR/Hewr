@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { Effect } from "effect";
+import { chats, connect, copyOf, follow, git, newProject, readIn, run } from "./harness.ts";
+
+/** Two chats with their windows, as if someone looks at both. */
+async function twoChats(files?: Record<string, string>) {
+  const app = await newProject(files);
+  const window = await connect();
+  const one = follow(window, app.id, app.chat);
+  await one.until("the first snapshot", () => one.events.length > 0);
+  chats.update(app.chat, { title: "One" }); // Or it would be taken for a new one.
+  const chat = await run(window.api["chat.create"]({ id: app.id }));
+  const two = follow(window, app.id, chat);
+  await two.until("the second snapshot", () => two.events.length > 0);
+  const send = (chat: string, text: string) => run(window.api["chat.send"]({ chat, text }));
+  const done = (seen: typeof one, kind = "version", count = 1) =>
+    seen.until(`${count} ${kind}`, () => !seen.isRunning() && seen.kinds().filter((k) => k === kind).length === count);
+  return { ...app, window, one, two, first: app.chat, second: chat, send, done };
+}
+const versionsIn = (seen: ReturnType<typeof follow>) =>
+  seen.events.flatMap((event) => (event.t === "item" && event.item.kind === "version" ? [event.item.sha] : []));
+
+test("two chats work at the same time, and both changes reach the app", async () => {
+  const { id, path, window, one, two, first, second, send, done } = await twoChats();
+  await send(first, "steady file:a.txt");
+  await send(second, "steady file:b.txt");
+  await one.until("both at work", () => one.isRunning() && two.isRunning());
+  assert.equal((await run(window.api["projects.list"]())).find((p) => p.id === id)!.chats.filter((c) => c.running).length, 2);
+  await Promise.all([done(one), done(two)]);
+  assert.equal(readIn(path, "a.txt"), "steady file:a.txt");
+  assert.equal(readIn(path, "b.txt"), "steady file:b.txt");
+  // One straight line of versions, one for each message.
+  assert.equal((await run(window.api["versions.list"]({ id }))).length, 3);
+
+  // The next message starts from the app as it is now, and says that it changed.
+  const behind = (await run(window.api["versions.list"]({ id })))[0]!.sha === versionsIn(one)[0] ? second : first;
+  await send(behind, "file:c.txt");
+  await done(behind === first ? one : two, "version", 2);
+  assert.ok(existsSync(join(copyOf(behind), "a.txt")) && existsSync(join(copyOf(behind), "b.txt")));
+  assert.match(readIn(path, "c.txt"), /has changed since your last message[^]*- steady file:/);
+  await window.close();
+});
+
+test("when two chats change the same thing, Claude fits them together before it reaches the app", async () => {
+  const { id, path, window, one, two, first, second, send, done } = await twoChats({ "made.txt": "start\n" });
+  await send(first, "steady one");
+  await send(second, "steady two");
+  await Promise.all([done(one), done(two)]);
+  const made = readIn(path, "made.txt");
+  assert.match(made, /steady one/);
+  assert.match(made, /steady two/);
+  assert.doesNotMatch(made, /<<<<|>>>>/);
+  assert.equal((await run(window.api["versions.list"]({ id }))).length, 3);
+  assert.equal(execFileSync("git", ["for-each-ref", "refs/hewr"], { cwd: path, encoding: "utf8" }), "");
+  await window.close();
+});
+
+test("changes that cannot be combined leave the app alone, and are not lost", async () => {
+  const { path, window, one, two, first, second, send, done } = await twoChats({ "made.txt": "start\n", stubborn: "" });
+  await send(first, "one");
+  await done(one);
+  // The second starts from before the first: as if both had been at work.
+  await one.until("the open copy to follow", () => readIn(copyOf(second), "made.txt") === "one");
+  await run(git.follow(copyOf(second), "HEAD^"));
+  writeFileSync(join(copyOf(second), "made.txt"), "two");
+  chats.update(second, { unjoined: true });
+  await run(window.api["chat.join"]({ chat: second }));
+  await done(two, "failed");
+  assert.equal(readIn(path, "made.txt"), "one");
+  assert.equal(readIn(copyOf(second), "made.txt"), "two");
+  assert.ok(chats.get(second)!.unjoined);
+  assert.equal(execFileSync("git", ["status", "--short"], { cwd: path, encoding: "utf8" }), "");
+  await window.close();
+});
+
+test("changes that only break the app together are repaired first", async () => {
+  // Fine with either file, not with both, unless repaired.
+  const check = `const has = require("fs").existsSync; process.exit(has("a.txt") && has("b.txt") && !has("fixed.txt") ? 1 : 0)`;
+  const pkg = JSON.stringify({ dependencies: { vite: "link:./fake-vite" }, scripts: { check: "node check.cjs" } });
+  const { path, window, one, two, first, second, send, done } = await twoChats({ "check.cjs": check, "package.json": pkg });
+  await send(first, "steady file:a.txt");
+  await send(second, "steady file:b.txt");
+  await Promise.all([done(one), done(two)]);
+  assert.ok(existsSync(join(path, "fixed.txt")));
+  await window.close();
+});
+
+test("undoing one chat's change keeps what the other did since", async () => {
+  const { path, window, one, two, first, second, send, done } = await twoChats();
+  await send(first, "file:a.txt");
+  await done(one);
+  await send(second, "file:b.txt");
+  await done(two);
+  await run(window.api["versions.undo"]({ chat: first, sha: versionsIn(one)[0]! }));
+  assert.ok(!existsSync(join(path, "a.txt")) && existsSync(join(path, "b.txt")));
+  await two.until("the open copy to follow", () => !existsSync(join(copyOf(second), "a.txt")));
+
+  // A change that others were built on is not taken out from under them.
+  await send(first, "one");
+  await done(one, "version", 2);
+  await send(second, "two");
+  await done(two, "version", 2);
+  const refused = await run(Effect.flip(window.api["versions.undo"]({ chat: first, sha: versionsIn(one)[1]! })));
+  assert.match((refused as Error).message, /Later changes/);
+  assert.match(readIn(path, "made.txt"), /two/);
+  await window.close();
+});
+
+test("what the user changes in the folder themselves is kept", async () => {
+  const { path, window, one, first, send, done } = await twoChats();
+  await send(first, "steady file:a.txt");
+  await sleep(300);
+  writeFileSync(join(path, "mine.txt"), "by hand");
+  await done(one);
+  assert.equal(readIn(path, "mine.txt"), "by hand");
+  assert.equal(readIn(path, "a.txt"), "steady file:a.txt");
+  await window.close();
+});
+
+test("a chat Claude no longer remembers goes on with a summary", async () => {
+  const { path, window, one, first, send, done } = await twoChats();
+  await send(first, "a blue page");
+  await done(one);
+  chats.update(first, { session: "lost" });
+  await send(first, "make it red");
+  await done(one, "version", 2);
+  assert.match(readIn(path, "made.txt"), /no longer have your memory[^]*Them: a blue page\nYou: Making it now[^]*make it red/);
+  assert.equal(chats.get(first)!.session, "s1");
+  await window.close();
+});
+
+test("copies are cleaned up, except ones with work that is not in the app", async () => {
+  const { id, window, one, first, send, done } = await twoChats();
+  const others: string[] = [];
+  for (let n = 0; n < 5; n++) {
+    const chat = await run(window.api["chat.create"]({ id }));
+    others.push(chat);
+    await send(chat, `file:${n}.txt`);
+    await one.until("it to finish", () => chats.get(chat)!.session !== null && !chats.get(chat)!.unjoined);
+    if (n === 0) {
+      writeFileSync(join(copyOf(chat), "half.txt"), "half done");
+      chats.update(chat, { unjoined: true });
+    }
+  }
+  await send(first, "file:last.txt");
+  await done(one);
+  await one.until("the clean-up", () => !existsSync(copyOf(others[1]!)) && !existsSync(copyOf(others[2]!)));
+  assert.deepEqual(others.map((chat) => existsSync(copyOf(chat))), [true, false, false, true, true]);
+  await window.close();
+});

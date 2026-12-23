@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
 
 /**
- * Saved data. For now it lives in this browser. Screens use only this hook, so a real database can
- * replace it here without touching them.
+ * Saved on this device, in this browser. What several people or devices share belongs on the app's server instead.
  */
 export function useSaved<T>(key: string, initial: T) {
   const [value, setValue] = useState<T>(() => {

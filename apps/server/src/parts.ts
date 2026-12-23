@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Part, type PartChange, PartKind, type PartsLogEntry, type PartsPlan, type PartsProblem, type PartsView } from "@hewr/contracts";
-import { Cause, Effect, Schema } from "effect";
+import { Cause, Effect } from "effect";
 import * as cloudflare from "./cloudflare.ts";
-import type { ProjectRow } from "./db.ts";
 import { dataDir } from "./env.ts";
+import { idOf, KEY, keyOf, kindOf, type Need, nameOf, readNeeds } from "./needs.ts";
 import { explain, Problem, toProblem } from "./problem.ts";
+import * as signin from "./signin.ts";
+import * as site from "./site.ts";
 import { CONFIG, prepareTools, tofu, toolsReady, writeLock } from "./tofu.ts";
 
 /**
@@ -15,40 +17,7 @@ import { CONFIG, prepareTools, tofu, toolsReady, writeLock } from "./tofu.ts";
  * applies exactly the plan they approved.
  */
 
-type Target = Pick<ProjectRow, "id" | "path">;
-
-/* ---------- the list ---------- */
-
-// Also keeps `${…}` out of OpenTofu's files, where it would be run as an expression.
-const KEY = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
-const NeedsFile = Schema.fromJsonString(
-  Schema.Struct({
-    needs: Schema.Record(
-      Schema.String,
-      Schema.Struct({ type: PartKind, label: Schema.optional(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(40))) }),
-    ).check(
-      // Checked here and not as a key type, so a bad name is an error. Skipped, it would look like something no longer needed.
-      Schema.makeFilter((needs) => {
-        const bad = Object.keys(needs).find((key) => !KEY.test(key));
-        if (bad !== undefined) return `"${bad}" is not a name Hewr can use`;
-        return Object.keys(needs).length <= 20 || "At most 20 parts";
-      }),
-    ),
-  }),
-);
-
-type Need = { kind: PartKind; key: string; label?: string | undefined };
-const idOf = (kind: PartKind, key: string) => `${kind}.${key}`;
-
-/** No file means no needs. An unreadable file must never mean that: it would propose removing things. */
-const readNeeds = Effect.fnUntraced(function* (path: string) {
-  const file = join(path, "hewr.json");
-  if (!existsSync(file)) return new Map<string, Need>();
-  const { needs } = yield* Effect.try({ try: () => Schema.decodeUnknownSync(NeedsFile)(readFileSync(file, "utf8")), catch: String }).pipe(
-    Effect.mapError((detail) => new Problem("Hewr can’t read the list of what this app needs, so it won’t change anything.", `hewr.json: ${detail}`)),
-  );
-  return new Map(Object.entries(needs).map(([key, n]): [string, Need] => [idOf(n.type, key), { kind: n.type, key, label: n.label }]));
-});
+type Target = site.Target;
 
 /* ---------- what each kind is ---------- */
 
@@ -80,8 +49,6 @@ const KINDS: Record<PartKind, { type: string; nameField: string; holdsData: bool
   },
 };
 const kindOfType = (type: string) => PartKind.literals.find((kind) => KINDS[kind].type === type);
-const kindOf = (id: string) => id.slice(0, id.indexOf(".")) as PartKind;
-const keyOf = (id: string) => id.slice(id.indexOf(".") + 1);
 const addressOf = (id: string) => `${KINDS[kindOf(id)].type}.${keyOf(id)}`;
 const holdsData = (id: string) => KINDS[kindOf(id)].holdsData;
 
@@ -122,11 +89,16 @@ const look = Effect.fnUntraced(function* (project: Target, connection: cloudflar
   return cloud;
 });
 
-function sameAccount(recorded: Recorded, connection: cloudflare.Connection) {
-  for (const { account } of recorded.values()) {
+/** The parts, and the app itself. */
+const everything = (project: Target, connection: cloudflare.Connection) =>
+  Effect.all([look(project, connection), existsSync(folder(project)) ? site.find(project, connection) : Effect.succeed(null)], { concurrency: "unbounded" });
+
+function sameAccount(project: Target, recorded: Recorded, connection: cloudflare.Connection) {
+  const online = site.recorded(project);
+  for (const { account } of [...recorded.values(), ...(online ? [online] : [])]) {
     if (account !== connection.account) {
       return Effect.fail(
-        new Problem("This app’s parts are in a different Cloudflare account. Connect that one to see or change them.", `recorded in ${account}`),
+        new Problem("This app is in a different Cloudflare account. Connect that one to see or change it.", `recorded in ${account}`),
       );
     }
   }
@@ -185,13 +157,14 @@ export function history(project: Target): PartsLogEntry[] {
 
 /* ---------- what the user sees and does ---------- */
 
-const nameOf = (id: string, needs: Map<string, Need>) => {
-  const plain = needs.get(id)?.label ?? keyOf(id).replaceAll("-", " ");
-  return plain.charAt(0).toUpperCase() + plain.slice(1);
+/** Waiting for a yes. Only in memory: after a restart the user is shown a fresh one. */
+type Waiting = { plan: PartsPlan; account: string; carryOut: (connection: cloudflare.Connection) => Effect.Effect<void, Problem> };
+const plans = new Map<string, Waiting>();
+const propose = (project: Target, account: string, plan: Omit<PartsPlan, "id">, carryOut: Waiting["carryOut"]) => {
+  const next = { id: randomUUID(), ...plan };
+  plans.set(project.id, { plan: next, account, carryOut });
+  return next;
 };
-
-/** Approved plans live only in memory: after a restart the user is shown a fresh one. */
-const plans = new Map<string, PartsPlan>();
 const busy = new Set<string>();
 
 /** Anything that went wrong, expected or not, as something to show. */
@@ -199,18 +172,20 @@ const shown = (cause: Cause.Cause<Problem>) => toProblem(Cause.squash(cause));
 
 /** Never fails: whatever goes wrong is part of what is shown. */
 export const status = Effect.fnUntraced(function* (project: Target, earlier: PartsProblem | null = null) {
-  const connection = cloudflare.connection();
   let problem = earlier;
   let needs = new Map<string, Need>();
   let recorded: Recorded = new Map();
   let cloud: Map<string, string> | null = null;
+  let online: site.Online | null | undefined;
   yield* Effect.gen(function* () {
     recorded = readRecord(project) ?? recorded;
     needs = yield* readNeeds(project.path);
     // An app that needs nothing costs nothing: no request is made for it.
-    if (connection && (needs.size || existsSync(folder(project)))) {
-      yield* sameAccount(recorded, connection);
-      cloud = yield* look(project, connection);
+    if (!cloudflare.connection() || !(needs.size || existsSync(folder(project)))) return;
+    const connection = yield* cloudflare.current;
+    if (connection) {
+      yield* sameAccount(project, recorded, connection);
+      [cloud, online] = yield* everything(project, connection);
     }
   }).pipe(
     Effect.catchCause((cause) =>
@@ -219,14 +194,15 @@ export const status = Effect.fnUntraced(function* (project: Target, earlier: Par
       }),
     ),
   );
-  const view: PartsView = { account: connection?.name ?? null, toolsReady: toolsReady(), parts: partsOf(needs, recorded, cloud), plan: null, problem };
+  const view: PartsView = { account: cloudflare.connection()?.name ?? null, toolsReady: toolsReady(), parts: partsOf(needs, recorded, cloud, online), site: yield* site.view(project, online), plan: null, problem };
   return view;
 });
 
-function partsOf(needs: Map<string, Need>, recorded: Recorded, cloud: Map<string, string> | null): Part[] {
+function partsOf(needs: Map<string, Need>, recorded: Recorded, cloud: Map<string, string> | null, online?: site.Online | null): Part[] {
   const parts: Part[] = [];
   const stateOf = (id: string): Part["state"] => {
     if (!cloud) return recorded.has(id) ? "unknown" : "new";
+    if (!needs.has(id) && online?.uses.has(id)) return "online";
     if (!needs.has(id)) return holdsData(id) ? "unused" : "leaving";
     if (cloud.has(id)) return recorded.has(id) ? "working" : "unfinished";
     return recorded.has(id) ? "missing" : "new";
@@ -237,6 +213,15 @@ function partsOf(needs: Map<string, Need>, recorded: Recorded, cloud: Map<string
   }
   return parts;
 }
+
+/** Whether removing the app from Hewr could leave something in the user's account that nobody would find again. */
+export const mayBeOnline = (project: Target) =>
+  Effect.gen(function* () {
+    if (!existsSync(folder(project))) return false; // Nothing was ever made for it.
+    if (!readRecord(project)) return true;
+    const { parts, problem, site: online } = yield* status(project);
+    return problem !== null || (online !== null && online.state !== "missing") || parts.some(({ state }) => state !== "new" && state !== "missing");
+  });
 
 const exclusive = (project: Target, work: Effect.Effect<PartsPlan | null, Problem>): Effect.Effect<PartsView> =>
   Effect.suspend(() => {
@@ -260,7 +245,7 @@ export const plan = (project: Target, remove: readonly string[] = []) =>
     Effect.gen(function* () {
       plans.delete(project.id);
       const needs = yield* readNeeds(project.path);
-      const connection = cloudflare.connection();
+      const connection = yield* cloudflare.current;
       if (!connection) return yield* new Problem("Connect your Cloudflare account first.");
       yield* prepareTools;
 
@@ -271,14 +256,15 @@ export const plan = (project: Target, remove: readonly string[] = []) =>
         renameSync(stateFile(project), `${stateFile(project)}.unreadable-${Date.now()}`);
         recorded = new Map();
       }
-      yield* sameAccount(recorded, connection);
-      const cloud = yield* look(project, connection);
+      yield* sameAccount(project, recorded, connection);
+      const [cloud, online] = yield* everything(project, connection);
 
-      const deleting = new Set(remove.filter((id) => !needs.has(id) && cloud.has(id) && recorded.has(id)));
+      // What the version online uses stays until a version that doesn't has taken its place.
+      const deleting = new Set(remove.filter((id) => !needs.has(id) && !online?.uses.has(id) && cloud.has(id) && recorded.has(id)));
       // Everything needed, plus everything that exists and may not go yet: data nobody chose to delete, and things
       // that must be put on record before they can be removed.
       const keep = new Set(needs.keys());
-      for (const id of cloud.keys()) if (!deleting.has(id) && (holdsData(id) || !recorded.has(id))) keep.add(id);
+      for (const id of cloud.keys()) if (!deleting.has(id) && (holdsData(id) || !recorded.has(id) || online?.uses.has(id))) keep.add(id);
       for (const id of recorded.keys()) if (!keep.has(id) && !holdsData(id)) deleting.add(id);
 
       const resource: Record<string, Record<string, unknown>> = {};
@@ -311,9 +297,14 @@ export const plan = (project: Target, remove: readonly string[] = []) =>
         catch: (error) => (error instanceof Problem ? error : explain(String(error), failed)),
       });
       if (!steps.length) return null;
-      const next = { id: randomUUID(), changes: steps.map((step) => wording(step, nameOf(step.id, needs), recorded.has(step.id))) };
-      plans.set(project.id, next);
-      return next;
+      const changes = steps.map((step) => wording(step, nameOf(step.id, needs), recorded.has(step.id)));
+      const approve = changes.some((change) => change.danger) ? "Delete for good" : "Make these changes";
+      return propose(project, connection.account, { about: "parts", approve, changes }, ({ token }) =>
+        tofu(cwd, token, ["apply", "-no-color", "plan.bin"], "The change didn’t finish. Check again to see where things stand and carry on.").pipe(
+          Effect.ensuring(Effect.sync(() => rmSync(join(cwd, "plan.bin"), { force: true }))),
+          Effect.asVoid,
+        ),
+      );
     }),
   );
 
@@ -337,24 +328,48 @@ function wording({ id, action }: { id: string; action: Action }, name: string, e
   }
 }
 
-/** Do exactly what was approved. If anything moved since, OpenTofu refuses the saved plan. */
+/** Build the app as it is now and work out what putting it online means, or say what taking it offline does. Changes nothing. */
+export const planSite = (project: Target, offline: boolean) =>
+  exclusive(
+    project,
+    Effect.gen(function* () {
+      plans.delete(project.id);
+      const connection = yield* cloudflare.current;
+      if (!connection) return yield* new Problem("Connect your Cloudflare account first.");
+      mkdirSync(folder(project), { recursive: true });
+      yield* sameAccount(project, readRecord(project) ?? new Map(), connection);
+      const [cloud, online] = yield* everything(project, connection);
+      if (offline) {
+        if (!online) return yield* new Problem("Your app is not online.");
+        const change = {
+          id: "site",
+          title: "Take your app offline",
+          effect: "The link stops working for everyone. What people saved in it is kept, and you can put it online again.",
+          cost: "Nothing more to pay for the app itself.",
+          danger: true,
+        };
+        return propose(project, connection.account, { about: "site", approve: "Take it offline", changes: [change] }, (to) => site.takeDown(project, to, online, cloud));
+      }
+      const { ready, changes } = yield* site.prepare(project, connection, cloud, online);
+      const approve = changes.some((change) => change.danger) ? "Go ahead anyway" : online ? "Update it" : "Put it online";
+      return propose(project, connection.account, { about: "site", approve, changes }, (to) => site.release(project, to, ready, cloud));
+    }),
+  );
+
+/** Do exactly what was approved: the saved plan, or the build that was made for it. */
 export const apply = (project: Target, planId: string) =>
   exclusive(
     project,
     Effect.gen(function* () {
       const approved = plans.get(project.id);
       plans.delete(project.id);
-      const connection = cloudflare.connection();
-      if (approved?.id !== planId || !connection) return yield* new Problem("Things changed since you looked. Please check the changes again.");
-      const cwd = folder(project);
-      const titles = approved.changes.map((c) => c.title).join(", ");
+      const connection = yield* cloudflare.current;
+      if (approved?.plan.id !== planId || approved.account !== connection?.account) {
+        return yield* new Problem("Things changed since you looked. Please check the changes again.");
+      }
+      const titles = approved.plan.changes.map((c) => c.title).join(", ");
       log(project, `Started: ${titles}`);
-      yield* tofu(
-        cwd,
-        connection.token,
-        ["apply", "-no-color", "plan.bin"],
-        "The change didn’t finish. Check again to see where things stand and carry on.",
-      ).pipe(Effect.ensuring(Effect.sync(() => rmSync(join(cwd, "plan.bin"), { force: true }))));
+      yield* approved.carryOut(connection);
       log(project, `Done: ${titles}`);
       return null;
     }),
@@ -366,3 +381,19 @@ export const connect = (project: Target, token: string) =>
     Effect.andThen(status(project)),
     Effect.catchCause((cause) => status(project, shown(cause))),
   );
+
+/** The same, on Cloudflare's own page in the browser. Stopping it is not a problem to report. */
+export const signIn = (project: Target, open: (url: string) => void) =>
+  signin.signIn(open).pipe(
+    Effect.andThen(status(project)),
+    Effect.catchCause((cause) => status(project, shown(cause))),
+  );
+
+export const disconnect = (project: Target) =>
+  Effect.suspend(() => {
+    // Signing out would cut off a change half way.
+    if (busy.size) return status(project, { text: "Hewr is still making a change. Disconnect when that’s done.", detail: "" });
+    signin.cancel();
+    cloudflare.disconnect();
+    return status(project);
+  });

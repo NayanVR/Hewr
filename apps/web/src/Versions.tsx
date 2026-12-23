@@ -1,49 +1,50 @@
 import type { Version } from "@hewr/contracts";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { PageTitle } from "@/components/page.tsx";
+import { Button } from "@/components/ui/button";
 import { api, attempt } from "./api.ts";
 import { ago } from "./Home.tsx";
-import { useApp } from "./store.ts";
+import { isRunning, useApp } from "./store.ts";
 
 export function Versions() {
   const id = useApp((s) => s.current!);
-  const running = useApp((s) => s.open!.running);
+  const running = useApp(isRunning);
+  const working = useApp((s) => s.open!.chats.filter((c) => c.running).length);
   const [versions, setVersions] = useState<readonly Version[] | null>(null);
 
+  // Any chat that finishes may have added one.
+  useEffect(() => void attempt(api("versions.list", { id })).then((all) => all && setVersions(all)), [id, working]);
+
   const restore = async (sha: string) => {
-    document.getElementById("versions")?.hidePopover();
-    await attempt(api("versions.restore", { id, sha }));
+    const chat = useApp.getState().open?.chat;
+    // Back to the app, where the change can be seen.
+    useApp.setState({ page: "build" });
+    if (chat) await attempt(api("versions.restore", { chat, sha }));
   };
 
   return (
-    <div
-      id="versions"
-      popover="auto"
-      className="menu w-96 max-w-[calc(100vw-16px)]"
-      onToggle={async (e) => {
-        if (e.newState === "open") setVersions((await attempt(api("versions.list", { id }))) ?? []);
-      }}
-    >
-      <div className="px-4 pt-3 pb-2">
-        <h2 className="text-base font-semibold">Versions</h2>
-        <p className="text-muted">Going back never deletes anything, so you can always return.</p>
-      </div>
-      <ol className="max-h-[60vh] overflow-y-auto p-1">
+    <>
+      <PageTitle title="Versions">Going back changes the whole app, for every chat. Nothing is deleted, so you can always return.</PageTitle>
+      <ol className="mt-8">
         {versions?.map((version, index) => (
-          <li key={version.sha} className="flex items-center gap-3 rounded-lg px-3 py-2 hover:bg-ground">
+          <li key={version.sha} className="group relative flex items-center gap-4 pb-6 last:pb-0">
+            {/* A line through time, from now to the beginning. */}
+            <span aria-hidden className="absolute top-3 left-[5px] h-full w-px bg-border group-last:hidden" />
+            <span aria-hidden className={`relative size-[11px] shrink-0 rounded-full border-2 ${index === 0 ? "border-app bg-app" : "border-input bg-background"}`} />
             <span className="min-w-0 flex-1">
-              <span className="block truncate">{version.label}</span>
-              <span className="block text-xs text-muted">{ago(version.at)}</span>
+              <span className="block truncate font-medium">{version.label}</span>
+              <span className="block text-xs text-muted-foreground">{ago(version.at)}</span>
             </span>
             {index === 0 ? (
-              <span className="px-2 text-muted">Now</span>
+              <span className="px-2.5 text-muted-foreground">Now</span>
             ) : (
-              <button type="button" className="btn btn-line h-7 px-2" disabled={running} aria-label={`Go back to ${version.label}`} onClick={() => restore(version.sha)}>
+              <Button variant="outline" size="sm" disabled={running} aria-label={`Go back to ${version.label}`} onClick={() => restore(version.sha)}>
                 Go back
-              </button>
+              </Button>
             )}
           </li>
         ))}
       </ol>
-    </div>
+    </>
   );
 }

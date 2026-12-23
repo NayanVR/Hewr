@@ -1,9 +1,13 @@
-import type { Part, PartsLogEntry, PartsProblem, PartsView } from "@hewr/contracts";
+import type { Part, PartsLogEntry, PartsPlan, PartsProblem, PartsView } from "@hewr/contracts";
 import { CircleAlert, CircleCheck, CircleDashed } from "lucide-react";
 import { type FormEvent, useState } from "react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { api, attempt } from "./api.ts";
 import { ago } from "./Home.tsx";
-import { useApp } from "./store.ts";
+import { isRunning, useApp } from "./store.ts";
 
 const STATE: Record<Part["state"], string> = {
   new: "Needed. Not added yet.",
@@ -12,6 +16,7 @@ const STATE: Record<Part["state"], string> = {
   missing: "Gone. It was deleted outside Hewr.",
   unused: "Your app no longer uses it. Kept, with everything in it.",
   leaving: "No longer needed",
+  online: "Only the version that’s online still uses it. You can remove it after you update that.",
   unknown: "Couldn’t be checked",
 };
 const PENDING = new Set<Part["state"]>(["new", "unfinished", "missing", "leaving"]);
@@ -21,6 +26,7 @@ export const needsAttention = (view: PartsView | null) =>
 /** Cloudflare's own page for making a key, already filled in with only what Hewr needs. */
 const KEY_PAGE = `https://dash.cloudflare.com/profile/api-tokens?${new URLSearchParams({
   permissionGroupKeys: JSON.stringify([
+    { key: "workers_scripts", type: "edit" },
     { key: "d1", type: "edit" },
     { key: "queues", type: "edit" },
     { key: "workers_r2", type: "edit" },
@@ -31,103 +37,104 @@ const KEY_PAGE = `https://dash.cloudflare.com/profile/api-tokens?${new URLSearch
   name: "Hewr",
 })}`;
 
-/** What the app uses in the user's own Cloudflare account. Nothing changes until they have read what and what it costs. */
-export function Parts({ view }: { view: PartsView }) {
-  const id = useApp((s) => s.current!);
-  const running = useApp((s) => s.open!.running);
-  const [doing, setDoing] = useState<string | null>(null);
+export const isPending = (view: PartsView) => view.parts.some((part) => PENDING.has(part.state));
 
-  const go = async (label: string, work: Promise<PartsView>) => {
-    setDoing(label);
+type About = PartsPlan["about"];
+/** Ask for something that takes a while, and show what comes back. `doing` says what is going on, and in which part of the page. */
+export function useWork() {
+  const id = useApp((s) => s.current!);
+  const [doing, setDoing] = useState<{ about: About; label: string } | null>(null);
+  const go = async (about: About, label: string, work: Promise<PartsView>) => {
+    setDoing({ about, label });
     const next = await attempt(work);
     setDoing(null);
     if (next && useApp.getState().current === id) useApp.setState({ parts: next });
-    return next;
   };
+  return { id, doing, go };
+}
+export type Work = ReturnType<typeof useWork>;
+
+export const Doing = ({ work, about }: { work: Work; about: About }) =>
+  work.doing?.about === about && (
+    <p role="status" className="working">
+      {work.doing.label}
+    </p>
+  );
+
+/** What will happen, what it costs, and the one button that makes it so. */
+export function Review({ view, plan, work }: { view: PartsView; plan: PartsPlan; work: Work }) {
+  const danger = plan.changes.some((change) => change.danger);
+  const label = plan.about === "site" ? "This takes a moment…" : "Making the changes…";
+  return (
+    <section aria-label="What will change" className="space-y-4 rounded-xl border p-4">
+      <ul className="space-y-3">
+        {plan.changes.map((change) => (
+          <li key={change.id}>
+            <h3 className={`font-medium ${change.danger ? "text-destructive" : ""}`}>{change.title}</h3>
+            <p className="text-muted-foreground">{change.effect}</p>
+            <p className="mt-1">
+              <span className="font-medium">Cost: </span>
+              {change.cost}
+            </p>
+          </li>
+        ))}
+      </ul>
+      {!work.doing && (
+        <div className="flex gap-2">
+          <Button
+            variant={danger ? "destructive" : "default"}
+            onClick={() => work.go(plan.about, label, api("parts.approve", { id: work.id, planId: plan.id }))}
+          >
+            {plan.approve}
+          </Button>
+          <Button variant="ghost" onClick={() => useApp.setState({ parts: { ...view, plan: null } })}>
+            Not now
+          </Button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** What the app uses in the user's own Cloudflare account. Nothing changes until they have read what and what it costs. */
+export function Parts({ view, work }: { view: PartsView; work: Work }) {
+  const running = useApp(isRunning);
+  const { id, doing, go } = work;
+  const plan = view.plan?.about === "parts" ? view.plan : null;
   const review = (remove: string[] = []) =>
     go(
+      "parts",
       view.toolsReady ? "Working out what will change…" : "Getting ready. The first time downloads about 75 MB, so it can take a few minutes…",
       api("parts.plan", { id, remove }),
     );
 
-  const pending = view.parts.some((part) => PENDING.has(part.state));
-  const { plan } = view;
-  const danger = plan?.changes.some((change) => change.danger);
-
   return (
     <div className="space-y-3">
-      {view.problem && <Trouble problem={view.problem} />}
-
       {plan ? (
-        <section aria-label="What will change" className="space-y-3 rounded-lg bg-ground p-3">
-          <ul className="space-y-3">
-            {plan.changes.map((change) => (
-              <li key={change.id}>
-                <h3 className={`font-medium ${change.danger ? "text-bad" : ""}`}>{change.title}</h3>
-                <p className="text-muted">{change.effect}</p>
-                <p className="mt-1">
-                  <span className="font-medium">Cost: </span>
-                  {change.cost}
-                </p>
-              </li>
-            ))}
-          </ul>
-          {!doing && (
-            <div className="flex gap-2">
-              <button
-                type="button"
-                className={danger ? "btn btn-line text-bad" : "btn btn-main"}
-                onClick={() => go("Making the changes…", api("parts.approve", { id, planId: plan.id }))}
-              >
-                {danger ? "Delete for good" : "Make these changes"}
-              </button>
-              <button type="button" className="btn" onClick={() => useApp.setState({ parts: { ...view, plan: null } })}>
-                Not now
-              </button>
-            </div>
-          )}
-        </section>
+        <Review view={view} plan={plan} work={work} />
       ) : (
-        <ul className="space-y-2">
+        <ul className="divide-y rounded-xl border">
           {view.parts.map((part) => (
-            <li key={part.id} className="flex items-start gap-2">
+            <li key={part.id} className="flex items-start gap-3 p-3.5">
               <StateIcon state={part.state} />
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-ink">{part.name}</span>
-                <span className="block text-muted">{STATE[part.state]}</span>
+                <span className="block truncate font-medium">{part.name}</span>
+                <span className="block text-muted-foreground">{STATE[part.state]}</span>
               </span>
               {part.state === "unused" && !doing && (
-                <button type="button" className="btn h-7 px-2" disabled={running} aria-label={`Delete ${part.name}`} onClick={() => review([part.id])}>
+                <Button variant="ghost" size="sm" disabled={running} aria-label={`Delete ${part.name}`} onClick={() => review([part.id])}>
                   Delete…
-                </button>
+                </Button>
               )}
             </li>
           ))}
         </ul>
       )}
-
-      {doing ? (
-        <p role="status" className="working">
-          {doing}
-        </p>
-      ) : (
-        <>
-          {!view.account && <Connect onConnect={(token) => go("Checking the key…", api("parts.connect", { id, token }))} />}
-          {view.account && pending && !plan && (
-            <button type="button" className="btn btn-main" disabled={running} onClick={() => review()}>
-              See what will change
-            </button>
-          )}
-          {view.account && (
-            <p className="flex items-center gap-2 text-muted">
-              <span className="min-w-0 flex-1 truncate">In your Cloudflare account, {view.account}</span>
-              <button type="button" className="btn h-7 px-2" onClick={() => go("Disconnecting…", api("parts.disconnect", { id }))}>
-                Disconnect
-              </button>
-            </p>
-          )}
-          <History key={plan?.id ?? "none"} />
-        </>
+      <Doing work={work} about="parts" />
+      {view.account && isPending(view) && !plan && !doing && (
+        <Button disabled={running} onClick={() => review()}>
+          See what will change
+        </Button>
       )}
     </div>
   );
@@ -135,17 +142,20 @@ export function Parts({ view }: { view: PartsView }) {
 
 function StateIcon({ state }: { state: Part["state"] }) {
   const shared = { size: 16, className: "mt-0.5 shrink-0", "aria-hidden": true };
-  if (state === "working") return <CircleCheck {...shared} className={`${shared.className} text-accent`} />;
-  if (state === "missing" || state === "unfinished" || state === "unknown") return <CircleAlert {...shared} className={`${shared.className} text-bad`} />;
-  return <CircleDashed {...shared} className={`${shared.className} text-muted`} />;
+  if (state === "working") return <CircleCheck {...shared} className={`${shared.className} text-app`} />;
+  if (state === "missing" || state === "unfinished" || state === "unknown") return <CircleAlert {...shared} className={`${shared.className} text-destructive`} />;
+  return <CircleDashed {...shared} className={`${shared.className} text-muted-foreground`} />;
 }
 
-function Trouble({ problem }: { problem: PartsProblem }) {
+export function Trouble({ problem }: { problem: PartsProblem }) {
   return (
-    <div role="alert" className="rounded-lg bg-bad-well p-3 text-bad">
-      <p>{problem.text}</p>
-      {problem.detail && <Raw label="Details for someone technical" text={problem.detail} />}
-    </div>
+    <Alert variant="destructive" className="rounded-xl px-3.5 py-3">
+      <CircleAlert />
+      <AlertDescription>
+        <p>{problem.text}</p>
+        {problem.detail && <Raw label="Details for someone technical" text={problem.detail} />}
+      </AlertDescription>
+    </Alert>
   );
 }
 
@@ -156,41 +166,47 @@ const Raw = ({ label, text }: { label: string; text: string }) => (
   </details>
 );
 
-function Connect({ onConnect }: { onConnect: (token: string) => Promise<PartsView | undefined> }) {
+export function Connect({ onSignIn, onConnect }: { onSignIn: () => void; onConnect: (token: string) => void }) {
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    void onConnect(String(new FormData(event.currentTarget).get("token")).trim());
+    onConnect(String(new FormData(event.currentTarget).get("token")).trim());
   };
   return (
-    <form className="space-y-2" onSubmit={submit}>
-      <p className="text-muted">
-        These go in your own Cloudflare account, which is free to open. Cloudflare gives you a key: on its page choose Continue, then Create, and copy
-        it here.
+    <div className="space-y-3">
+      <p className="text-muted-foreground">
+        Your app goes in your own Cloudflare account, which is free to open. Cloudflare’s page opens in your browser: sign in there and allow Hewr.
       </p>
-      <a className="btn btn-line text-ink" href={KEY_PAGE} target="_blank" rel="noreferrer">
+      <Button onClick={onSignIn}>Connect Cloudflare</Button>
+      <details>
+        <summary className="text-muted-foreground">Use a key instead</summary>
+        <KeyForm submit={submit} />
+      </details>
+    </div>
+  );
+}
+
+function KeyForm({ submit }: { submit: (event: FormEvent<HTMLFormElement>) => void }) {
+  return (
+    <form className="mt-3 space-y-3" onSubmit={submit}>
+      <p className="text-muted-foreground">On Cloudflare’s page choose Continue, then Create, and copy the key here.</p>
+      <a className={buttonVariants({ variant: "outline" })} href={KEY_PAGE} target="_blank" rel="noreferrer">
         Get a key from Cloudflare
       </a>
-      <label className="block">
-        <span className="mb-1 block font-medium">Key</span>
-        <span className="flex gap-2">
-          <input
-            name="token"
-            type="password"
-            required
-            autoComplete="off"
-            className="selectable h-8 min-w-0 flex-1 rounded-md border border-control bg-sheet px-2"
-          />
-          <button type="submit" className="btn btn-main">
+      <Field>
+        <FieldLabel htmlFor="cloudflare-key">Key</FieldLabel>
+        <div className="flex gap-2">
+          <Input id="cloudflare-key" name="token" type="password" required autoComplete="off" aria-describedby="cloudflare-key-help" className="selectable" />
+          <Button type="submit" variant="outline">
             Connect
-          </button>
-        </span>
-      </label>
-      <p className="text-xs text-muted">Kept on this computer and never shown to Claude.</p>
+          </Button>
+        </div>
+        <FieldDescription id="cloudflare-key-help">Kept on this computer and never shown to Claude.</FieldDescription>
+      </Field>
     </form>
   );
 }
 
-function History() {
+export function History() {
   const id = useApp((s) => s.current!);
   const [entries, setEntries] = useState<readonly PartsLogEntry[] | null>(null);
   return (
@@ -199,12 +215,12 @@ function History() {
         if (e.currentTarget.open) setEntries((await attempt(api("parts.history", { id }))) ?? []);
       }}
     >
-      <summary className="text-muted">What happened before</summary>
+      <summary className="text-muted-foreground">What happened before</summary>
       <ol className="mt-2 max-h-48 space-y-2 overflow-y-auto">
-        {entries?.length === 0 && <li className="text-muted">Nothing yet.</li>}
+        {entries?.length === 0 && <li className="text-muted-foreground">Nothing yet.</li>}
         {entries?.map((entry, index) => (
           <li key={index}>
-            {entry.text} <span className="text-xs text-muted">{ago(entry.at)}</span>
+            {entry.text} <span className="text-xs text-muted-foreground">{ago(entry.at)}</span>
             {entry.detail && <Raw label="Details" text={entry.detail} />}
           </li>
         ))}

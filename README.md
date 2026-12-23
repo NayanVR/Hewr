@@ -30,8 +30,9 @@ apps/server     Node. Runs Claude, the previews, git and SQLite.
 packages/contracts   Every type and schema that crosses the wire.
 ```
 
-One message, start to finish: `chat.send` → `projects.send` → `claude.runClaude` spawns the CLI → `translate` turns its
-output into plain-language steps → `hub` streams them to the UI → `git.save` stores a version.
+One message, start to finish: `chat.send` → `chats.send` → `copies.ready` brings the chat's own copy up to date →
+`claude.runClaude` spawns the CLI → `translate` turns its output into plain-language steps → `hub` streams them to the UI
+→ `chats.join` makes the result part of the app.
 
 The server is written with [Effect](https://effect.website) 4, and both sides talk over Effect RPC, defined in
 `packages/contracts`. In the UI only `wire.ts` knows about Effect; React calls `api("chat.send", …)` and gets a promise.
@@ -46,14 +47,52 @@ version 3. Import from `effect/Schema` by name in contracts: destructuring `Sche
 - **Claude stays inside the project.** File tools plus three pnpm commands; everything else is refused without asking.
 - **A closed window cancels only questions.** Effect RPC interrupts a request when its client goes away. Whatever changes
   something goes through `finish` in `router.ts`, so a reload cannot cut an install or a cloud change in half.
-- **Nothing is lost.** Going back adds a version on top. Removing an app from the list keeps its folder.
-- **Claude asks, Hewr acts.** Claude can edit `hewr.json`, the list of what an app needs. Only `parts.ts` turns that into
-  changes, only after the user has read what they are and what they cost, and it applies exactly that plan.
+- **Nothing is lost.** Going back adds a version on top. Putting an app away keeps everything; removing it from Hewr
+  deletes the chats, keeps the folder, and is refused while the app may still have something online.
+- **What belongs to the app, and what to the person.** `id`, `name`, `instructions` and `model` describe the app and are
+  what a team will share. Folder, port, pinned and put away are one person's, on one computer.
+  A chat and its Claude session belong to whoever started it. Keep new
+  fields on the right side of that line (`Project` in contracts).
+- **Tables only move forward.** Add to `MIGRATIONS` in `db.ts`; never edit one that has shipped.
+- **Claude asks, Hewr acts.** Claude can edit `hewr.json`, the list of what an app needs. Only `parts.ts` and `site.ts` turn
+  that into changes, only after the user has read what they are and what they cost, and they apply exactly that plan.
 - **Data is never deleted by omission.** A database that drops off the list is kept until the user deletes it by name.
   `checkPlan` stops any plan that says otherwise. OpenTofu's `prevent_destroy` is not enough: it goes with the entry.
 - **No jargon on screen.** If a label needs a programmer to understand it, `translate.ts` is where to fix it.
 - **The renderer only displays.** Bounded pages of history, deltas batched every 40 ms, raw output only when opened.
 - **An app keeps its port.** Browser storage belongs to an address; a new port would look like lost data.
+
+## Many chats, one app
+
+An app has any number of chats, and Claude can work in all of them at once. Each works in a private copy: a git worktree
+in `~/Hewr/.chats/<chat>`, on no branch. The app itself is the folder in `~/Hewr/<app>`, and nobody edits that directly.
+
+```
+finished work  →  wait for a turn  →  put it on top of the app as it is now  →  if others changed it too: Claude
+settles clashes, and the app's own check must pass  →  only then does the app move forward, by one version
+```
+
+- **The app only ever gets finished work.** Stopped, over the limit or impossible to combine: it stays in the chat's copy,
+  the chat is marked `unjoined`, and the user carries on, adds it anyway or throws it away.
+- **One message is one version, in a straight line.** So undoing a change (`git revert`) leaves later ones alone, and is
+  refused when they were built on it. Going back in Versions is for the whole app.
+- **Work being joined is kept under `refs/hewr/<chat>`** until it is in, so a crash or a failure cannot lose it.
+- **An idle chat matches the app.** It is brought up to date when it is opened or used, and Claude is told what changed.
+- **The preview shows the copy of the chat on screen**, always at the app's one port, so what was typed into the app is
+  the same in every chat.
+- The three most recent idle copies are kept; the rest are removed and come back in about a second.
+
+## Finding your way around
+
+The sidebar has one panel for home and one for each app; swiping sideways or the coloured tiles at the bottom switch
+between them. A panel has the app's pages (Build, Online, Versions, Settings) and its chats. Swiping is the browser's own
+scroll snapping, so it follows the fingers without any code of ours; `Sidebar.tsx` opens the app where it comes to rest.
+Below 1100 px the sidebar is a drawer. Build stays mounted behind the other pages, so the preview keeps its state.
+
+## How it looks
+
+shadcn/ui on Base UI, themed in one file, `apps/web/src/index.css`. [DESIGN.md](apps/web/DESIGN.md) says what the tokens
+are for and which rules hold. Add a component with `pnpm dlx shadcn@latest add <name>` from `apps/web`.
 
 ## What an app uses online
 
@@ -66,14 +105,42 @@ hewr.json  →  parts.ts: compare with what exists  →  OpenTofu: plan  →  ch
 downloaded on first use to `~/.hewr/tools` (about 75 MB, 325 MB unpacked, shared by every app). Each app's record is in
 `~/.hewr/parts/<id>`. Names are fixed per app, so after a crash or a lost record everything is found again by name.
 
-`server.test.ts` runs whole sessions over RPC with the stand-in Claude and Vite from `fake.ts`. `parts.test.ts` runs the real OpenTofu against `cloudflare.fake.ts`. To try the screen without an account:
+A part that the version online still uses is never removed: that version has to be replaced first.
+
+### Connecting Cloudflare
+
+`signin.ts` opens Cloudflare's own page in the browser and waits on `localhost:8976` for the answer (authorization code with
+PKCE, no secret). That address, the client ID and the permissions are registered at Cloudflare and must match to the letter.
+Tokens run out, so everything takes its connection from `cloudflare.current`, which renews it. A key works as well.
+
+## How an app goes online
+
+```
+site.plan  →  a clean copy of the app as it is now  →  check parts and databases  →  build  →  the user reads it
+→  approve  →  database steps  →  files and server, live in one go (`site.ts`)
+```
+
+An app is one Cloudflare Worker with a `workers.dev` address: the built website, plus `server/index.ts` if there is one,
+which answers `/api/*`. Exactly the build that was made for the plan goes online. The Worker's tags say which app it is,
+which version it runs and which parts it uses, so Hewr finds it again without its own notes. This part talks to Cloudflare's
+API directly, because an app changes often and OpenTofu would add seconds and a second record to every update.
+
+- **The preview runs the same server** on Cloudflare's own runtime (`runtime/local.mjs`), downloaded on first use to
+  `~/.hewr/tools` (about 60 MB, 200 MB unpacked) and pinned by `runtime/miniflare/pnpm-lock.yaml`. It takes about 100 MB of
+  memory, only for apps that have a server. Its data is in `~/.hewr/preview/<id>`, is for trying things out, and is emptied
+  when it can't follow the app's steps.
+- **Databases move by steps**, `server/migrations/<key>/0001_name.sql`. Each runs once, whole or not at all, noted in the
+  database's own `_hewr_steps`. One that was rewritten after it ran stops publishing; one that could lose something is
+  marked as dangerous in the plan.
+
+`server.test.ts` and `chats.test.ts` run whole sessions over RPC with the stand-in Claude and Vite from `fake.ts`. `parts.test.ts`
+runs the real OpenTofu against `cloudflare.fake.ts`, and `site.test.ts` the real Vite and Cloudflare's real runtime. To try the
+screen without an account:
 
 ```bash
 node apps/server/src/cloudflare.fake.ts
-HEWR_CLOUDFLARE_URL=http://127.0.0.1:4799 pnpm dev:web    # then add a hewr.json to an app; any 20-letter key works
+HEWR_CLOUDFLARE_URL=http://127.0.0.1:4799 pnpm dev:web    # signing in, or any 20-letter key, works; the links it gives lead nowhere
 ```
-
-Claude is not told about `hewr.json` yet: until apps can be published, nothing could use what it asked for.
 
 ## Performance, measured
 
@@ -85,17 +152,21 @@ Packaged app on an Apple silicon Mac, 2026-12-22. Memory is physical footprint; 
 | Idle memory, home screen | 132 MB | 150 MB |
 | Memory with a project open | 334 MB, of which the user's own app is about 170 | none set |
 | Compressed app | 84 MB | about 80 MB |
-| First screen, gzipped (2026-12-23) | 79 kB | 130 kB, enforced by `pnpm budget` |
+| First screen, gzipped (2026-12-23) | 163 kB, of which shadcn’s menus, tooltips and class merging are about 80 | 175 kB, enforced by `pnpm budget` |
 
 A preview nobody is looking at stops after a minute, and at most two run at once.
 
 ## Not built yet
 
-1. Publishing to the user's own Cloudflare, and letting the app use its database, files and queues. Tell Claude about
-   `hewr.json` then, and stop using a part in the published app before removing it
-2. Connecting Cloudflare by signing in instead of pasting a key (needs a registered OAuth app)
-3. Pasting pictures into the chat
-4. Signing, notarising, auto-update, an app icon
-5. Codex, then the phone companion
+1. A first run against a real Cloudflare account: so far only the pretend one has been used
+2. An address of the user's own (a custom domain), and keys for other services in an app's server
+3. Signing in to Cloudflare for everyone: Hewr is registered there as private, so only members of that account can use it.
+   Making it public needs a logo and a domain of ours, and can't be undone. Until then others connect with a key
+4. Pasting pictures into the chat
+5. Signing, notarising, auto-update, an app icon
+6. Codex, then the phone companion
+7. Teams: several people on one app. Needs accounts, a shared copy of the code and chats, an owner for each chat, and who
+   changed what. Two people changing the app at once already works like two chats doing so
+8. Opening an existing app folder in Hewr, including one that was removed
 
 Deliberate shortcuts are marked `ponytail:` in the code, with what to do when they stop being enough.

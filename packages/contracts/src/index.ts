@@ -7,15 +7,48 @@ import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc";
 
 /** Everything that crosses the wire between the server and any client (desktop now, phone later). */
 
+/** The Claude models people can choose between. Null anywhere means "not chosen here". */
+export const Model = Literals(["opus", "sonnet", "haiku"]);
+export type Model = typeof Model.Type;
+/** How Claude should work: `instructions` go along with every message. Set for all apps, and again for each app. */
+const guidance = { instructions: String, model: NullOr(Model) };
+export const Settings = Struct(guidance);
+export type Settings = typeof Settings.Type;
+
 export const Project = Struct({
+  /** The app itself. Once teams exist, `id`, `name` and `guidance` are what everyone shares. */
   id: String,
   name: String,
+  ...guidance,
+  /** This person, on this computer. Never shared. */
   path: String,
+  pinned: Boolean,
+  /** Put away: out of the way on the home screen, otherwise untouched. */
+  archived: Boolean,
   /** The last thing the user asked for, so a project is recognisable in the list. */
   lastRequest: String,
   updatedAt: Finite,
 });
 export type Project = typeof Project.Type;
+/** An app has many chats, each with its own work. What one finishes becomes part of the app, and so of every other chat. */
+export const Chat = Struct({
+  id: String,
+  /** Empty until the first message. */
+  title: String,
+  model: NullOr(Model),
+  pinned: Boolean,
+  archived: Boolean,
+  /** It finished while nobody was looking. */
+  unread: Boolean,
+  running: Boolean,
+  /** It holds changes that are not in the app: Claude is at work on them, or was cut off. */
+  unjoined: Boolean,
+  updatedAt: Finite,
+});
+export type Chat = typeof Chat.Type;
+/** `order`: older apps come first. It never changes, so an app keeps its place in the sidebar. */
+export const ListedProject = Struct({ ...Project.fields, order: Finite, chats: Array(Chat) });
+export type ListedProject = typeof ListedProject.Type;
 
 export const SetupStatus = Struct({
   claude: Literals(["missing", "signed-out", "ready"]),
@@ -39,7 +72,8 @@ export const ChatItem = Union([
   Struct({ id: Finite, kind: Literal("text"), text: String }),
   Struct({ id: Finite, kind: Literal("step"), action: StepAction, label: String, state: StepState }),
   Struct({ id: Finite, kind: Literal("version"), sha: String, files: Finite }),
-  Struct({ id: Finite, kind: Literal("restored"), label: String }),
+  /** The app went back: to a whole earlier version, or, with `undid`, to how it was without that one change. */
+  Struct({ id: Finite, kind: Literal("restored"), label: String, undid: optional(String) }),
   Struct({ id: Finite, kind: Literal("problem"), code: ProblemCode, text: String, resetsAt: optional(Finite) }),
 ]);
 export type ChatItem = typeof ChatItem.Type;
@@ -52,10 +86,11 @@ export const PreviewState = Struct({
 export type PreviewState = typeof PreviewState.Type;
 
 export const ProjectEvent = Union([
-  Struct({ t: Literal("snapshot"), project: Project, items: Array(ChatItem), more: Boolean, running: Boolean, preview: PreviewState }),
+  Struct({ t: Literal("snapshot"), project: Project, chats: Array(Chat), chat: String, items: Array(ChatItem), more: Boolean, preview: PreviewState }),
+  Struct({ t: Literal("project"), project: Project }),
+  Struct({ t: Literal("chats"), chats: Array(Chat) }),
   Struct({ t: Literal("item"), item: ChatItem }),
   Struct({ t: Literal("text"), id: Finite, delta: String }),
-  Struct({ t: Literal("running"), running: Boolean }),
   Struct({ t: Literal("preview"), preview: PreviewState }),
 ]);
 export type ProjectEvent = typeof ProjectEvent.Type;
@@ -75,23 +110,34 @@ export const Part = Struct({
   /**
    * new: asked for, not made yet. working: it exists. unfinished: made, but Hewr was interrupted before noting it.
    * missing: deleted outside Hewr. unused: holds data the app no longer uses. leaving: no longer needed, holds nothing.
-   * unknown: could not be checked.
+   * online: no longer needed, but the version that is online still uses it. unknown: could not be checked.
    */
-  state: Literals(["new", "working", "unfinished", "missing", "unused", "leaving", "unknown"]),
+  state: Literals(["new", "working", "unfinished", "missing", "unused", "leaving", "online", "unknown"]),
 });
 export type Part = typeof Part.Type;
 export const PartChange = Struct({ id: String, title: String, effect: String, cost: String, danger: Boolean });
 export type PartChange = typeof PartChange.Type;
-export const PartsPlan = Struct({ id: String, changes: Array(PartChange) });
+/** `about`: what the app uses, or the app itself. `approve` is what saying yes to it is called. */
+export const PartsPlan = Struct({ id: String, about: Literals(["parts", "site"]), approve: String, changes: Array(PartChange) });
 export type PartsPlan = typeof PartsPlan.Type;
 /** `text` is for the user; `detail` is the raw error, for someone technical. */
 export const PartsProblem = Struct({ text: String, detail: String });
 export type PartsProblem = typeof PartsProblem.Type;
+/** The app on the internet. `at` is when it was last put there. */
+export const SiteView = Struct({
+  url: NullOr(String),
+  at: NullOr(Finite),
+  /** behind: the app has changed since. missing: deleted outside Hewr. unknown: could not be checked. */
+  state: Literals(["current", "behind", "missing", "unknown"]),
+});
+export type SiteView = typeof SiteView.Type;
 export const PartsView = Struct({
   account: NullOr(String),
   /** False until the first check has downloaded what it needs. */
   toolsReady: Boolean,
   parts: Array(Part),
+  /** Null when the app is not online. */
+  site: NullOr(SiteView),
   plan: NullOr(PartsPlan),
   problem: NullOr(PartsProblem),
 });
@@ -115,11 +161,13 @@ const uuid = String.check(isUUID());
 const positive = Int.check(isGreaterThan(0));
 
 const project = { id: uuid };
+const chat = { chat: uuid };
+const guidanceInput = { instructions: optional(Trim.check(isMaxLength(4_000))), model: optional(NullOr(Model)) };
 const prompt = text(20_000);
 /** Something the message refers to: a part of the preview, or an error from it. */
 export const About = Struct({ label: short(120), context: short(5_000) });
 export type About = typeof About.Type;
-const version = { ...project, sha: String.check(isPattern(/^[0-9a-f]{40}$/)) };
+const version = { ...chat, sha: String.check(isPattern(/^[0-9a-f]{40}$/)) };
 
 export class Api extends RpcGroup.make(
   Rpc.make("setup.status", { success: SetupStatus, error: Refused }),
@@ -129,32 +177,57 @@ export class Api extends RpcGroup.make(
   /** Opens the system's own installer for git. */
   Rpc.make("setup.installGit", { error: Refused }),
 
-  Rpc.make("projects.list", { success: Array(Project), error: Refused }),
+  Rpc.make("settings.get", { success: Settings, error: Refused }),
+  Rpc.make("settings.update", { payload: guidanceInput, success: Settings, error: Refused }),
+
+  Rpc.make("projects.list", { success: Array(ListedProject), error: Refused }),
   Rpc.make("projects.create", { payload: { prompt }, success: Project, error: Refused }),
-  Rpc.make("projects.rename", { payload: { ...project, name: text(60) }, error: Refused }),
+  /** Changes only what is given. */
+  Rpc.make("projects.update", {
+    payload: { ...project, name: optional(text(60)), ...guidanceInput, pinned: optional(Boolean), archived: optional(Boolean) },
+    error: Refused,
+  }),
+  /** A separate app with the same files and versions, and nothing else in common. */
+  Rpc.make("projects.copy", { payload: project, success: Project, error: Refused }),
   Rpc.make("projects.forget", { payload: project, error: Refused }),
   Rpc.make("projects.reveal", { payload: project, error: Refused }),
-  /** Everything the builder shows: a bounded snapshot, then deltas. Opening it also starts the preview. */
-  Rpc.make("projects.events", { payload: project, success: ProjectEvent, error: Refused, stream: true }),
+  /** Everything the builder shows for one chat, or the latest one: a bounded snapshot, then deltas. Opening it also starts the preview. */
+  Rpc.make("projects.events", { payload: { ...project, chat: optional(uuid) }, success: ProjectEvent, error: Refused, stream: true }),
 
-  Rpc.make("chat.send", { payload: { ...project, text: prompt, about: optional(About) }, error: Refused }),
-  Rpc.make("chat.stop", { payload: project, error: Refused }),
-  Rpc.make("chat.history", { payload: { ...project, before: positive }, success: Struct({ items: Array(ChatItem), more: Boolean }), error: Refused }),
+  /** A new chat, or the one that is still empty. Gives back its id. */
+  Rpc.make("chat.create", { payload: project, success: String, error: Refused }),
+  /** Changes only what is given. */
+  Rpc.make("chat.update", {
+    payload: { ...chat, title: optional(text(60)), model: optional(NullOr(Model)), pinned: optional(Boolean), archived: optional(Boolean) },
+    error: Refused,
+  }),
+  Rpc.make("chat.send", { payload: { ...chat, text: prompt, about: optional(About) }, error: Refused }),
+  Rpc.make("chat.stop", { payload: chat, error: Refused }),
+  /** For work that was cut off: make it part of the app as it is, or throw it away. */
+  Rpc.make("chat.join", { payload: chat, error: Refused }),
+  Rpc.make("chat.discard", { payload: chat, error: Refused }),
+  Rpc.make("chat.history", { payload: { ...chat, before: positive }, success: Struct({ items: Array(ChatItem), more: Boolean }), error: Refused }),
   /** Raw output is only sent when someone opens a step. */
-  Rpc.make("chat.detail", { payload: { ...project, itemId: positive }, success: NullOr(String), error: Refused }),
+  Rpc.make("chat.detail", { payload: { ...chat, itemId: positive }, success: NullOr(String), error: Refused }),
 
   Rpc.make("versions.list", { payload: project, success: Array(Version), error: Refused }),
+  /** Make the whole app what it was then. `chat` is where that gets noted. */
   Rpc.make("versions.restore", { payload: version, error: Refused }),
-  /** Undo one change: go back to how things were just before it. */
+  /** Take back one change and leave everything after it. Refused when later changes were built on it. */
   Rpc.make("versions.undo", { payload: version, error: Refused }),
 
   /** What the app uses in the user's own cloud account. Every answer is the whole picture, problems included. */
   Rpc.make("parts.status", { payload: project, success: PartsView, error: Refused }),
   /** `remove` lists parts holding data that the user explicitly chose to delete. */
   Rpc.make("parts.plan", { payload: { ...project, remove: Array(short(60)).check(isMaxLength(20)) }, success: PartsView, error: Refused }),
+  /** Get the app ready to go online, or to be taken offline, and say what that means. Changes nothing yet. */
+  Rpc.make("site.plan", { payload: { ...project, offline: Boolean }, success: PartsView, error: Refused }),
+  /** Says yes to the plan on screen, whichever kind it is. */
   Rpc.make("parts.approve", { payload: { ...project, planId: uuid }, success: PartsView, error: Refused }),
   Rpc.make("parts.history", { payload: project, success: Array(PartsLogEntry), error: Refused }),
   Rpc.make("parts.connect", { payload: { ...project, token: Trim.check(isMaxLength(500)) }, success: PartsView, error: Refused }),
+  /** Connect on Cloudflare's own page, which opens in the browser. Answers when that is done, or was stopped by `parts.disconnect`. */
+  Rpc.make("parts.signIn", { payload: project, success: PartsView, error: Refused }),
   Rpc.make("parts.disconnect", { payload: project, success: PartsView, error: Refused }),
 
   Rpc.make("preview.restart", { payload: project, error: Refused }),

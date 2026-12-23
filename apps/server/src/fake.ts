@@ -22,7 +22,11 @@ export function fakeApp(path: string) {
   writeFileSync(join(path, "node_modules/.modules.yaml"), "");
   writeFileSync(join(path, "node_modules/vite/package.json"), '{"name":"vite","type":"module","exports":"./index.js"}');
   writeFileSync(join(path, "node_modules/vite/index.js"), VITE);
-  writeFileSync(join(path, "package.json"), "{}");
+  // Found again by the real pnpm, when a chat gets its own copy of the app.
+  mkdirSync(join(path, "fake-vite"));
+  writeFileSync(join(path, "fake-vite/package.json"), '{"name":"vite","version":"1.0.0","type":"module","exports":"./index.js"}');
+  writeFileSync(join(path, "fake-vite/index.js"), VITE);
+  writeFileSync(join(path, "package.json"), '{"dependencies":{"vite":"link:./fake-vite"}}');
   writeFileSync(join(path, ".gitignore"), "node_modules\n");
 }
 
@@ -34,20 +38,32 @@ export const freePort = () =>
     });
   });
 
-// Says hello and writes a file. Asked to be "slow", it stays busy until it is stopped, noting what happens to it.
+// Says hello and writes its message to made.txt, or to x with "file:x". Asked by Hewr to combine two versions it keeps both,
+// unless the app has a file called "stubborn"; asked to repair an app that fails its check it writes fixed.txt.
+// It has never heard of the session "lost". Asked to be "slow", it stays busy until it is stopped, noting what happens to it.
 const CLAUDE = `#!${process.execPath}
-const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
+const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
 if (process.argv[2] === "auth") { console.log('{"loggedIn":true,"subscriptionType":"max"}'); process.exit(); }
 const say = (line) => console.log(JSON.stringify(line));
 const stream = (event) => say({ type: "stream_event", event });
 const prompt = readFileSync(0, "utf8");
+if (process.argv.includes("lost")) {
+  say({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["No conversation found with session ID: lost"] });
+  process.exit(1);
+}
+const file = /file:(\\S+)/.exec(prompt.split("\\n").at(-1))?.[1] ?? "made.txt"; // The last line: news about the app comes first.
 say({ type: "system", subtype: "init", session_id: "s1" });
 stream({ type: "message_start", message: { id: "m1" } });
 stream({ type: "content_block_start", index: 0, content_block: { type: "text" } });
 for (const word of ["Making", " it", " now"]) stream({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: word } });
-writeFileSync("made.txt", prompt);
+if (prompt.includes("conflict markers")) {
+  for (const [, clash] of prompt.matchAll(/^- (.+)$/gm))
+    if (!existsSync("stubborn")) writeFileSync(clash, readFileSync(clash, "utf8").replace(/^(<{7}|={7}|>{7}).*\\n/gm, ""));
+} else if (prompt.includes("do not work together")) writeFileSync("fixed.txt", "");
+else writeFileSync(file, prompt);
+writeFileSync("node_modules/claude-args.json", JSON.stringify(process.argv)); // Where git does not look.
 if (prompt.includes("slow")) {
-  process.on("SIGINT", () => { appendFileSync("made.txt", " (stopped)"); setTimeout(() => process.exit(1), 300); });
+  process.on("SIGINT", () => { appendFileSync(file, " (stopped)"); setTimeout(() => process.exit(1), 300); });
   setInterval(() => {}, 1000);
 } else {
   setTimeout(() => {

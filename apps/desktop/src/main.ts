@@ -80,12 +80,12 @@ function createWindow() {
     minHeight: 560,
     show: false,
     title: "Hewr",
-    backgroundColor: dark ? "#151816" : "#edf1ee",
+    backgroundColor: dark ? "#1b1b1b" : "#ededed",
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "hidden",
-    trafficLightPosition: { x: 18, y: 17 },
+    trafficLightPosition: { x: 18, y: 21 },
     ...(process.platform === "darwin"
       ? {}
-      : { titleBarOverlay: { color: dark ? "#151816" : "#edf1ee", symbolColor: dark ? "#eaefec" : "#141a17", height: 47 } }),
+      : { titleBarOverlay: { color: "#00000000", symbolColor: dark ? "#f2f2f2" : "#141414", height: 47 } }),
     webPreferences: { preload: join(here, "../preload/preload.cjs"), sandbox: true, contextIsolation: true, spellcheck: true },
   });
   window.once("ready-to-show", () => window.show());

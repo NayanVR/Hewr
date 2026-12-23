@@ -76,11 +76,14 @@ export const api = async <const Tag extends Exclude<Rpcs["_tag"], Streams>>(
   return Effect.runPromise(online.await.pipe(Effect.andThen(call(tag, payload))));
 };
 
-/** Follow a project until the returned function is called. A lost connection starts over, with a fresh snapshot. */
-export function watchProject(id: string, onEvent: (event: ProjectEvent) => void, onRefused: () => void): () => void {
+/** Follow one chat of a project until the returned function is called. A lost connection starts over, with a fresh snapshot. */
+export function watchProject(id: string, chat: () => string | null, onEvent: (event: ProjectEvent) => void, onRefused: () => void): () => void {
   const following = Effect.promise(() => client).pipe(
     Effect.tap(() => online.await),
-    Effect.flatMap((call) => Stream.runForEach(call("projects.events", { id }), (event) => Effect.sync(() => onEvent(event)))),
+    Effect.flatMap((call) => {
+      const wanted = chat();
+      return Stream.runForEach(call("projects.events", { id, ...(wanted ? { chat: wanted } : {}) }), (event) => Effect.sync(() => onEvent(event)));
+    }),
     Effect.retry({ while: (error) => error._tag === "RpcClientError", schedule: Schedule.spaced("250 millis") }),
     Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.sync(onRefused))),
     Effect.runFork,

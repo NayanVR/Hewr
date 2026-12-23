@@ -1,25 +1,34 @@
-// Runs the user's app with the app's own Vite, plus a small bridge to the Hewr window.
+// Runs the user's app with the app's own Vite, plus a small bridge to the Hewr window and, if it has one, its server.
 // Plain JavaScript, and never bundled: it runs from the project folder. The project's own files are not changed.
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { bridge } from "./bridge.mjs";
+import { localServer } from "./local.mjs";
+import { hasServer, loadVite } from "./server.mjs";
 
 const root = process.cwd();
-const require = createRequire(join(root, "package.json"));
-const vite = await import(pathToFileURL(require.resolve("vite")).href);
+const [, , port, data] = process.argv;
+const vite = await loadVite(root);
 
 // Prepared up front. Found later, a package makes Vite rebuild React mid-session, and the app crashes until it reloads.
-const { dependencies = {} } = require("./package.json");
+const { dependencies = {} } = createRequire(join(root, "package.json"))("./package.json");
 const include = ["lucide-react", "clsx", "tailwind-merge", "class-variance-authority"].filter((d) => d in dependencies);
 
+/** Only Hewr can download things, so it is asked to. */
+const runtime = () =>
+  new Promise((resolve, reject) => {
+    process.once("message", ({ path, error }) => (path ? resolve(path) : reject(new Error(error))));
+    process.send("server");
+  });
+
+let local = null;
 const ID = "/@hewr/bridge";
 const server = await vite.createServer({
   root,
   logLevel: "error",
   clearScreen: false,
   optimizeDeps: { include },
-  server: { host: "127.0.0.1", port: Number(process.argv[2]), strictPort: true, open: false, hmr: { overlay: false } },
+  server: { host: "127.0.0.1", port: Number(port), strictPort: true, open: false, hmr: { overlay: false } },
   plugins: [
     {
       name: "hewr-bridge",
@@ -27,8 +36,27 @@ const server = await vite.createServer({
       load: (id) => (id === ID ? `(${bridge})(import.meta.hot)` : undefined),
       transformIndexHtml: () => [{ tag: "script", attrs: { type: "module", src: ID }, injectTo: "head-prepend" }],
     },
+    {
+      name: "hewr-server",
+      configureServer({ middlewares, watcher, ws }) {
+        void local?.dispose(); // Vite starts over when its own settings change.
+        const report = (message) => ws.send({ type: "error", err: { message, stack: "" } });
+        local = localServer({ vite, root, data, runtime, report });
+        middlewares.use(local.handle);
+        let soon;
+        watcher.on("all", (_event, file) => {
+          if (!local.concerns(file)) return;
+          clearTimeout(soon); // Several files are often saved at once.
+          soon = setTimeout(() => local.refresh().then((ok) => ok && ws.send({ type: "full-reload" })), 100);
+        });
+        if (hasServer(root)) void local.refresh();
+      },
+    },
   ],
 });
 await server.listen();
-process.on("disconnect", () => process.exit(0));
+process.on("disconnect", () => {
+  setTimeout(() => process.exit(0), 2_000).unref();
+  void Promise.resolve(local?.dispose()).finally(() => process.exit(0));
+});
 process.send?.("ready");

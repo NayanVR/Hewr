@@ -3,8 +3,10 @@ import { Check, ChevronRight, CircleSlash, Loader, X } from "lucide-react";
 import Markdown from "markdown-to-jsx";
 import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { VList, type VListHandle } from "virtua";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { api, attempt } from "./api.ts";
-import { loadOlder, useApp } from "./store.ts";
+import { isRunning, loadOlder, useApp } from "./store.ts";
 
 type Of<K extends ChatItem["kind"]> = Extract<ChatItem, { kind: K }>;
 type Row = Exclude<ChatItem, { kind: "step" }> | { id: number; kind: "steps"; steps: Of<"step">[] };
@@ -25,7 +27,7 @@ function toRows(items: readonly ChatItem[]): Row[] {
 
 export function Chat({ onSend }: { onSend: Send }) {
   const items = useApp((s) => s.open!.items);
-  const running = useApp((s) => s.open!.running);
+  const running = useApp(isRunning);
   const more = useApp((s) => s.open!.more);
   const rows = useMemo(() => toRows(items), [items]);
   const list = useRef<VListHandle>(null);
@@ -33,7 +35,7 @@ export function Chat({ onSend }: { onSend: Send }) {
   const loading = useRef(false);
   const [prepending, setPrepending] = useState(false);
 
-  const saved = items.findLast((i) => i.kind === "version" || i.kind === "restored");
+  const undone = useMemo(() => new Set(items.flatMap((i) => (i.kind === "restored" && i.undid ? [i.undid] : []))), [items]);
   const lastAsked = items.findLast((i) => i.kind === "user");
   const last = rows.at(-1);
   // Between steps there is nothing on screen that moves; say that work is still going on.
@@ -59,11 +61,11 @@ export function Chat({ onSend }: { onSend: Send }) {
   return (
     <VList ref={list} shift={prepending} onScroll={onScroll} className="flex-1" role="log" aria-label="Conversation">
       {rows.map((row) => (
-        <div key={row.id} className="px-2 pb-4 first:pt-2">
+        <div key={row.id} className="px-4 pb-5 first:pt-1">
           {row.kind === "steps" ? (
             <Steps steps={row.steps} />
           ) : row.kind === "version" ? (
-            <Version item={row} latest={row === saved} running={running} />
+            <Version item={row} undone={undone.has(row.sha)} running={running} />
           ) : row.kind === "problem" ? (
             <Problem item={row} retry={row === last && lastAsked && !running ? () => onSend(lastAsked.text) : undefined} />
           ) : (
@@ -72,7 +74,7 @@ export function Chat({ onSend }: { onSend: Send }) {
         </div>
       ))}
       {quiet && (
-        <p key="quiet" className="working px-2 pb-4 text-muted">
+        <p key="quiet" className="working px-4 pb-5 font-medium text-app">
           Thinking…
         </p>
       )}
@@ -81,7 +83,7 @@ export function Chat({ onSend }: { onSend: Send }) {
 }
 
 const Message = memo(function Message({ item }: { item: Of<"user"> | Of<"text"> | Of<"restored"> }) {
-  if (item.kind === "restored") return <p className="text-muted">Went back to “{item.label}”.</p>;
+  if (item.kind === "restored") return <p className="text-muted-foreground">{item.undid ? "Undid" : "The whole app went back to"} “{item.label}”.</p>;
   if (item.kind === "text") {
     return (
       <div className="prose-chat selectable">
@@ -92,8 +94,8 @@ const Message = memo(function Message({ item }: { item: Of<"user"> | Of<"text"> 
     );
   }
   return (
-    <div className="ml-8 w-fit max-w-full justify-self-end rounded-xl bg-well px-3 py-2 leading-relaxed">
-      {item.about && <p className="mb-1 truncate text-xs text-muted">{item.about}</p>}
+    <div className="ml-8 w-fit max-w-full justify-self-end rounded-2xl rounded-br-md bg-secondary px-3.5 py-2 leading-relaxed">
+      {item.about && <p className="mb-1 truncate text-xs text-muted-foreground">{item.about}</p>}
       <p className="selectable break-words whitespace-pre-wrap">{item.text}</p>
     </div>
   );
@@ -110,10 +112,10 @@ function Steps({ steps }: { steps: Of<"step">[] }) {
   const [open, setOpen] = useState(false);
   const active = steps.findLast((s) => s.state === "running");
   return (
-    <div className="text-muted">
-      <button type="button" className="flex max-w-full items-center gap-1.5 rounded text-left hover:text-ink" aria-expanded={open} onClick={() => setOpen(!open)}>
+    <div className="text-muted-foreground">
+      <button type="button" className="flex max-w-full items-center gap-1.5 rounded text-left hover:text-foreground" aria-expanded={open} onClick={() => setOpen(!open)}>
         <ChevronRight size={14} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
-        <span className={`truncate ${active ? "working" : ""}`}>
+        <span className={`truncate ${active ? "working font-medium text-app" : ""}`}>
           {active ? `${active.label}…` : steps.length === 1 ? steps[0]!.label : `${steps.length} steps`}
         </span>
       </button>
@@ -133,37 +135,40 @@ const Step = memo(function Step({ step }: { step: Of<"step"> }) {
   const [detail, setDetail] = useState<string | null>(null);
   const toggle = async () => {
     if (detail !== null) return setDetail(null);
-    const id = useApp.getState().current;
-    if (id) setDetail((await attempt(api("chat.detail", { id, itemId: step.id }))) || "Nothing more to show.");
+    const chat = useApp.getState().open?.chat;
+    if (chat) setDetail((await attempt(api("chat.detail", { chat, itemId: step.id }))) || "Nothing more to show.");
   };
   return (
     <li>
-      <button type="button" className="flex items-center gap-1.5 rounded text-left hover:text-ink" aria-expanded={detail !== null} onClick={toggle}>
+      <button type="button" className="flex items-center gap-1.5 rounded text-left hover:text-foreground" aria-expanded={detail !== null} onClick={toggle}>
         {ICON[step.state]}
         {step.label}
       </button>
       {detail !== null && (
-        <pre className="selectable mt-1 max-h-48 overflow-auto rounded-md bg-well p-2 text-xs whitespace-pre-wrap">{detail}</pre>
+        <pre className="selectable mt-1 max-h-48 overflow-auto rounded-lg bg-muted p-2.5 text-xs whitespace-pre-wrap">{detail}</pre>
       )}
     </li>
   );
 });
 
-function Version({ item, latest, running }: { item: Of<"version">; latest: boolean; running: boolean }) {
+function Version({ item, undone, running }: { item: Of<"version">; undone: boolean; running: boolean }) {
   const [busy, setBusy] = useState(false);
-  const id = useApp((s) => s.current!);
-  const act = async () => {
+  const chat = useApp((s) => s.open!.chat);
+  const undo = async () => {
+    if (!chat) return;
     setBusy(true);
-    await attempt(api(latest ? "versions.undo" : "versions.restore", { id, sha: item.sha }));
+    await attempt(api("versions.undo", { chat, sha: item.sha }));
     setBusy(false);
   };
   return (
-    <div className="flex items-center gap-2 text-muted">
+    <div className="flex items-center gap-2 text-muted-foreground">
       <Check size={14} />
-      <span>Version saved</span>
-      <button type="button" className="btn h-7 px-2 text-ink" disabled={busy || running} onClick={act}>
-        {latest ? "Undo" : "Go back to this"}
-      </button>
+      <span className={undone ? "line-through" : ""}>Added to your app</span>
+      {!undone && (
+        <Button variant="ghost" size="sm" className="text-foreground" disabled={busy || running} onClick={undo}>
+          Undo
+        </Button>
+      )}
     </div>
   );
 }
@@ -171,9 +176,10 @@ function Version({ item, latest, running }: { item: Of<"version">; latest: boole
 const time = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
 
 function Problem({ item, retry }: { item: Of<"problem">; retry: (() => void) | undefined }) {
-  if (item.code === "stopped") return <p className="text-muted">Stopped. Whatever was finished is kept.</p>;
+  if (item.code === "stopped") return <p className="text-muted-foreground">Stopped.</p>;
   return (
-    <div className="rounded-xl bg-bad-well px-3 py-2.5 leading-relaxed">
+    <Alert className="rounded-xl px-3.5 py-3">
+      <AlertDescription className="leading-relaxed text-foreground">
       <p>
         {item.code === "limit"
           ? `You’ve used up your Claude plan for now.${item.resetsAt ? ` It’s available again ${time.format(item.resetsAt)}.` : ""} Your app is safe.`
@@ -182,30 +188,30 @@ function Problem({ item, retry }: { item: Of<"problem">; retry: (() => void) | u
             : "Something went wrong, and this wasn’t finished. Your app is safe."}
       </p>
       {item.code === "failed" && item.text && (
-        <details className="mt-1 text-muted">
-          <summary className="w-fit">Details</summary>
+        <details className="mt-1 text-muted-foreground">
+          <summary>Details</summary>
           <pre className="selectable mt-1 max-h-40 overflow-auto text-xs whitespace-pre-wrap">{item.text}</pre>
         </details>
       )}
       <div className="mt-2 flex gap-2 empty:hidden">
         {item.code === "signed-out" && (
-          <button
-            type="button"
-            className="btn btn-line"
+          <Button
+            variant="outline"
             onClick={() => {
               const { setup } = useApp.getState();
               useApp.setState({ setupOpen: true, setup: setup && { ...setup, claude: "signed-out" } });
             }}
           >
             Sign in
-          </button>
+          </Button>
         )}
         {retry && (
-          <button type="button" className="btn btn-line" onClick={retry}>
+          <Button variant="outline" onClick={retry}>
             Try again
-          </button>
+          </Button>
         )}
       </div>
-    </div>
+      </AlertDescription>
+    </Alert>
   );
 }

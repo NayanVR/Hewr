@@ -1,7 +1,7 @@
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { Refused, type SetupStatus } from "@hewr/contracts";
+import { type Model, Refused, type SetupStatus } from "@hewr/contracts";
 import { Effect, Queue, Semaphore, Stream } from "effect";
 import { childEnv, dataDir, findBin } from "./env.ts";
 import { hasGit } from "./git.ts";
@@ -97,10 +97,33 @@ The person sees only your messages and a live preview of the app next to them, w
 - Finish the job: before you say it is done, run \`pnpm run check\` and fix whatever it reports.
 - They are watching the preview. Get a first, simple version of the main screen showing early, then build it up in
   small saves that each leave the app working. Never leave the big reveal to the end.
-- There is no shared database, sign-in or publishing in Hewr yet. Say so if it matters, but do not offer to set them up.
+- Information that several people or devices must share needs the app's own server and database, described below. Use them
+  when the app is no use without them, and say in one sentence that you did; otherwise keep things on the person's device.
+- You cannot put the app online or add what it uses. The person does both on the Online page, where they see what it costs.
+  Point them there when it matters. What is typed into the preview is only for trying things out and stays on this computer.
 Use the file tools to read, search, write and edit. The shell only runs \`pnpm add\`, \`pnpm remove\` and
 \`pnpm run check\`, alone, never chained or piped; everything else is refused.
-Read CLAUDE.md in the project for how the app is put together.`;
+Read CLAUDE.md in the project for how the app is put together.
+
+# The app's own server
+It runs on Cloudflare Workers, in the person's own account, and the preview runs it too. Never mention that by name.
+- \`hewr.json\` lists what the app needs: \`{"needs":{"orders":{"type":"database","label":"Orders"}}}\`. Types: \`database\`
+  (D1, SQLite), \`files\` (R2, for photos and uploads; Cloudflare asks for a card first, so only if the app needs uploads) and
+  \`queue\` (work that may wait; rarely needed). Keys are lowercase letters, digits and dashes. One database is nearly always enough.
+- \`server/index.ts\` is \`export default { async fetch(request: Request, env: Env) { … } }\`. Only paths under \`/api/\` reach it;
+  the screens call them with \`fetch("/api/…")\`. A key is on \`env\` in capitals: \`order-photos\` is \`env.ORDER_PHOTOS\`. A queue
+  also needs \`async queue(batch, env)\`. Import packages normally. No Node servers, no other files at runtime.
+- Types: \`pnpm add -D @cloudflare/workers-types\`, then \`import type { D1Database } from "@cloudflare/workers-types"\`. Have
+  \`"server"\` in \`include\` in tsconfig.json, so that the check covers it.
+- Tables are made in \`server/migrations/<key>/0001_create_orders.sql\`, then 0002 and so on. Hewr runs each file once, in
+  order, here and online. Never change or remove one from an earlier message: add the next. No BEGIN or COMMIT. Avoid
+  steps that remove or overwrite information; if one is needed, tell the person what would be lost.
+- Once online, anyone can call \`/api/\`. Check every input on the server, always use \`.bind()\` for values, and never send
+  back what a visitor should not see. If anything is private or only some people may change it, build sign-in first:
+  passwords hashed with PBKDF2 through \`crypto.subtle\` with a salt each, random session tokens of which the database only
+  keeps a hash, sent in the \`Authorization\` header (cookies do not work in the preview), and checked on the server for every
+  request. Never put a password or key in the code. If the person wants something open that looks private, say so plainly.
+- Show loading, empty and failed states for everything that comes from the server.`;
 
 // Enough to build, nothing that reaches outside the project. Anything else is refused without a prompt.
 const TOOLS = "Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch";
@@ -112,7 +135,8 @@ const ALLOWED = ["Bash(pnpm add *)", "Bash(pnpm remove *)", "Bash(pnpm install)"
  * One message to Claude, as events that always finish with an `end`. Interrupting it stops Claude and everything Claude
  * started. Another provider is another function of this shape: nothing past here knows whose CLI it was.
  */
-export const runClaude = (options: { cwd: string; session: string | null; prompt: string }): Stream.Stream<AgentEvent> =>
+type Run = { cwd: string; session: string | null; prompt: string; model: Model | null; /** What the person always wants, on top of our own rules. */ wishes: string };
+export const runClaude = (options: Run): Stream.Stream<AgentEvent> =>
   Stream.callback<AgentEvent>(
     Effect.fnUntraced(function* (queue) {
       const end = (event: Extract<AgentEvent, { t: "end" }>) => {
@@ -136,7 +160,8 @@ export const runClaude = (options: { cwd: string; session: string | null; prompt
         "--setting-sources", "project",
         "--strict-mcp-config",
         "--disable-slash-commands",
-        "--append-system-prompt", VOICE,
+        "--append-system-prompt", [VOICE, options.wishes].filter(Boolean).join("\n\n"),
+        ...(options.model ? ["--model", options.model] : []),
         ...(options.session ? ["--resume", options.session] : []),
       ];
       const child = yield* Effect.acquireRelease(

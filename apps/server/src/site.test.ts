@@ -1,0 +1,241 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { after, before, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { Effect } from "effect";
+import { fakeCloudflare } from "./cloudflare.fake.ts";
+import { freePort } from "./fake.ts";
+
+// A real app made from the starter, built by the real Vite, with its server on Cloudflare's real runtime. Only the account
+// is pretend. The first run downloads that runtime, about 60 MB.
+const home = mkdtempSync(join(tmpdir(), "hewr-site-"));
+const data = join(home, "data");
+const cache = fileURLToPath(new URL("../../../node_modules/.cache/hewr-tools", import.meta.url));
+mkdirSync(data);
+mkdirSync(cache, { recursive: true });
+symlinkSync(cache, join(data, "tools"), "junction");
+const fake = await fakeCloudflare();
+process.env.HEWR_DATA_DIR = data;
+process.env.HEWR_PROJECTS_DIR = join(home, "apps");
+process.env.HEWR_CLOUDFLARE_URL = fake.url;
+const parts = await import("./parts.ts");
+const site = await import("./site.ts");
+const git = await import("./git.ts");
+const cloudflare = await import("./cloudflare.ts");
+const { openPreview, closePreview, previewState } = await import("./preview.ts");
+const { killAll } = await import("./proc.ts");
+const run = Effect.runPromise;
+const KEY = "test-token-0123456789-abcdefghij";
+
+before(() => run(cloudflare.connect(KEY)));
+after(() => {
+  fake.close();
+  killAll("SIGKILL");
+  rmSync(home, { recursive: true, force: true, maxRetries: 3 });
+  setImmediate(() => process.exit());
+});
+
+const SERVER = `export default {
+  async fetch(request, env) {
+    const { pathname } = new URL(request.url);
+    if (pathname === "/api/broken") throw new Error("it broke");
+    if (request.method === "POST") {
+      const { item } = await request.json();
+      await env.SHOP_ORDERS.prepare("INSERT INTO orders (item) VALUES (?)").bind(item).run();
+      await env.MSGS.send(item);
+    }
+    return Response.json((await env.SHOP_ORDERS.prepare("SELECT * FROM orders ORDER BY id").all()).results);
+  },
+  async queue(batch, env) {
+    for (const { body } of batch.messages) await env.SHOP_ORDERS.prepare("UPDATE orders SET seen = 1 WHERE item = ?").bind(body).run();
+  },
+};`;
+const FIRST = "CREATE TABLE orders (id INTEGER PRIMARY KEY, item TEXT NOT NULL, seen INTEGER);\n-- the first step";
+const STEPS = "server/migrations/shop-orders";
+const NEEDS = { "shop-orders": "database", msgs: "queue" } as const;
+
+async function app(files: Record<string, string>) {
+  const path = join(home, "apps", randomUUID());
+  cpSync(fileURLToPath(new URL("../templates/starter", import.meta.url)), path, { recursive: true, filter: (file) => !file.includes("node_modules") });
+  const project = { id: randomUUID(), path, name: "Priya’s Bakery!" };
+  const short = project.id.replaceAll("-", "").slice(0, 12);
+  const change = async (label: string, changed: Record<string, string>) => {
+    for (const [file, content] of Object.entries(changed)) {
+      mkdirSync(dirname(join(path, file)), { recursive: true });
+      writeFileSync(join(path, file), content);
+    }
+    await run(git.save(path, label));
+  };
+  const needs = (list: Record<string, string>) => JSON.stringify({ needs: Object.fromEntries(Object.entries(list).map(([key, type]) => [key, { type }])) });
+  await run(git.init(path));
+  await change("First version", files);
+  return {
+    project,
+    change,
+    needs,
+    /** As if the user had already added them. */
+    addParts() {
+      fake.things.database.set(`db-${short}`, { name: `hewr-${short}-shop-orders`, uuid: `db-${short}` });
+      fake.things.queues.set(`q-${short}`, { name: `hewr-${short}-msgs`, queue_name: `hewr-${short}-msgs`, queue_id: `q-${short}` });
+      return { db: fake.database(`db-${short}`), queue: `q-${short}` };
+    },
+    script: () => [...fake.scripts.values()].find((s) => s.tags.includes(`hewr-${short}`)),
+    async plan(offline = false) {
+      const view = await run(parts.planSite(project, offline));
+      assert.equal(view.problem, null, JSON.stringify(view.problem));
+      return view.plan!;
+    },
+    async publish(offline = false) {
+      const plan = await this.plan(offline);
+      const view = await run(parts.apply(project, plan.id));
+      assert.equal(view.problem, null, JSON.stringify(view.problem));
+      return { plan, site: view.site };
+    },
+  };
+}
+
+// Separate apps in one account, so they can run together.
+test("apps", { concurrency: true }, (t) => Promise.all([
+  t.test("a plain app goes online, is updated, and comes off again", async () => {
+    const a = await app({});
+    const { plan, site: online } = await a.publish();
+    assert.match(plan.changes[0]!.cost, /^Free, however many/);
+    const script = a.script()!;
+    assert.match(script.id, /^priya-?s-bakery-[0-9a-f]{4}$/);
+    assert.equal(online?.url, `https://${script.id}.${fake.subdomain}.workers.dev`);
+    assert.equal(online?.state, "current");
+    assert.ok(script.public);
+    assert.equal(script.code, null);
+    const page = fake.files.get(script.files["/index.html"]!)!;
+    assert.match(page.type, /^text\/html/);
+    assert.match(page.content.toString(), /id="root"/);
+  
+    await a.change("Bigger buttons", { "public/robots.txt": "User-agent: *" });
+    assert.equal((await run(parts.status(a.project))).site?.state, "behind");
+    const update = await a.publish();
+    assert.match(update.plan.changes[0]!.effect, /Bigger buttons/);
+    assert.equal(update.site?.state, "current");
+    assert.ok(a.script()!.files["/robots.txt"]);
+    assert.equal(a.script()!.id, script.id);
+  
+    assert.equal(await run(parts.mayBeOnline(a.project)), true);
+    const off = await a.publish(true);
+    assert.equal(off.plan.changes[0]!.danger, true);
+    assert.equal(off.site, null);
+    assert.equal(a.script(), undefined);
+    assert.equal(await run(parts.mayBeOnline(a.project)), false);
+  }),
+  t.test("an app with a server: its parts, its databases, and what must not be lost", async () => {
+    const a = await app({ "server/index.ts": SERVER, [`${STEPS}/0001_orders.sql`]: FIRST });
+    await a.change("Needs", { "hewr.json": a.needs(NEEDS) });
+    assert.match((await run(parts.planSite(a.project, false))).problem!.text, /isn’t there yet: Shop orders, Msgs/);
+  
+    const { db, queue } = a.addParts();
+    const first = await a.publish();
+    assert.deepEqual(first.plan.changes.map((c) => c.danger), [false, false]);
+    const { metadata, code } = a.script()!;
+    assert.deepEqual(metadata.bindings.map((b: any) => [b.type, b.name]), [["d1", "SHOP_ORDERS"], ["queue", "MSGS"]]);
+    assert.deepEqual(metadata.assets.config.run_worker_first, ["/api/*"]);
+    assert.match(code!, /it broke/);
+    assert.equal(fake.consumers.get(queue)!.length, 1);
+    db.exec("INSERT INTO orders (item) VALUES ('cake')");
+  
+    // A step that could lose something is pointed out; one that fails changes nothing, online or in the database.
+    await a.change("Drop", { [`${STEPS}/0002_drop.sql`]: "DROP TABLE orders; INSERT INTO nowhere VALUES (1);" });
+    const risky = await a.plan();
+    assert.equal(risky.changes.find((c) => c.danger)?.title, "Change what is saved in Shop orders");
+    const before = a.script();
+    assert.match((await run(parts.apply(a.project, risky.id))).problem!.text, /stays as it was/);
+    assert.equal(a.script(), before);
+    assert.equal(db.prepare("SELECT count(*) n FROM orders").get()!.n, 1);
+  
+    // Repaired, it goes through, and is not done twice.
+    await a.change("Note", { [`${STEPS}/0002_drop.sql`]: "ALTER TABLE orders ADD COLUMN note TEXT" });
+    await a.publish();
+    assert.equal((await a.plan()).changes.length, 1);
+    await a.change("Rewrite", { [`${STEPS}/0001_orders.sql`]: `${FIRST}!` });
+    assert.match((await run(parts.planSite(a.project, false))).problem!.text, /rewritten after it went online/);
+  
+    // What the version online still uses is not removed, and stops getting messages once it no longer does.
+    await a.change("Simpler", { [`${STEPS}/0001_orders.sql`]: FIRST, "hewr.json": a.needs({ "shop-orders": "database" }) });
+    assert.equal((await run(parts.status(a.project))).parts.find((p) => p.id === "queue.msgs")?.state, "online");
+    await a.publish();
+    assert.equal((await run(parts.status(a.project))).parts.find((p) => p.id === "queue.msgs")?.state, "leaving");
+    assert.equal(fake.consumers.get(queue)!.length, 0);
+  }),
+  t.test("the preview runs the server too, and follows it as it changes", async () => {
+    const a = await app({});
+    const target = { ...a.project, port: await freePort() };
+    const { id } = a.project;
+    const url = `http://127.0.0.1:${target.port}/api/orders`;
+    const ask = async (init?: RequestInit) => {
+      const answer = await fetch(url, init);
+      return answer.ok ? ((await answer.json()) as any[]) : answer.status;
+    };
+    const until = async (what: string, met: () => Promise<boolean>) => {
+      for (let tries = 0; !(await met().catch(() => false)); tries++) {
+        assert.ok(tries < 300, `gave up waiting for: ${what}`);
+        await sleep(100);
+      }
+    };
+    await run(openPreview(target));
+    assert.equal(previewState(id).phase, "ready", previewState(id).error ?? "");
+    assert.match(await (await fetch(url)).text(), /<html/); // No server yet, so the app itself answers, as it would online.
+  
+    // Claude adds one while the app is on screen.
+    await a.change("Server", { "hewr.json": a.needs(NEEDS), [`${STEPS}/0001_orders.sql`]: FIRST, "server/index.ts": SERVER });
+    await until("the server", async () => Array.isArray(await ask()));
+    assert.equal((await ask({ method: "POST", body: '{"item":"cake"}' }) as any[]).length, 1);
+    await until("the queue", async () => (await ask() as any[])[0].seen === 1);
+    assert.equal((await fetch(url.replace("orders", "broken"))).status, 500);
+  
+    // A further step keeps what is there; a rewritten one starts over.
+    await a.change("More", { [`${STEPS}/0002_note.sql`]: "ALTER TABLE orders ADD COLUMN note TEXT" });
+    await until("the new column", async () => "note" in (await ask() as any[])[0]);
+    await a.change("Rewritten", { [`${STEPS}/0001_orders.sql`]: FIRST.replace("item TEXT", "colour TEXT, item TEXT") });
+    await until("a fresh start", async () => (await ask() as any[]).length === 0);
+  
+    // And it is all still there after a restart.
+    await ask({ method: "POST", body: '{"item":"bread"}' });
+    closePreview(id);
+    await run(openPreview(target));
+    assert.deepEqual((await ask() as any[]).map((o) => o.item), ["bread"]);
+    closePreview(id);
+  }),
+]).then(() => {}));
+
+test("an app that doesn't build leaves what is online alone, and cut-off publishing is noticed", async () => {
+  const a = await app({});
+  await a.change("Broken", { "src/App.tsx": "export default (" });
+  const { problem, plan } = await run(parts.planSite(a.project, false));
+  assert.match(problem!.text, /couldn’t be made ready/);
+  assert.match(problem!.detail, /App\.tsx/);
+  assert.equal(plan, null);
+  assert.ok(!existsSync(join(home, "apps/.chats", `online-${a.project.id}`)));
+
+  await a.change("Fixed", { "src/App.tsx": "export default () => <p>Hi</p>;" });
+  const ready = await a.plan();
+  // Whatever happens after the app is there: the answer never arrives.
+  const { subdomain } = fake;
+  fake.subdomain = null;
+  const failing = setInterval(() => a.script() && (fake.failWith = { status: 500, code: 1, message: "gone" }), 1);
+  const cut = await run(parts.apply(a.project, ready.id));
+  clearInterval(failing);
+  fake.failWith = null;
+  fake.subdomain = subdomain;
+  assert.ok(cut.problem);
+  assert.equal(await run(parts.mayBeOnline(a.project)), true);
+  assert.equal((await run(parts.status(a.project))).site?.state, "behind");
+  assert.equal((await a.publish()).site?.state, "current");
+});
+
+test("only what can lose something counts as risky", () => {
+  const risky = (sql: string) => site.isRisky({ name: "", hash: "", sql });
+  for (const sql of ["DROP TABLE a", "delete from a", "UPDATE a SET b = 1", "INSERT OR REPLACE INTO a VALUES (1)", "ALTER TABLE a DROP COLUMN b"]) assert.ok(risky(sql), sql);
+  for (const sql of ["CREATE TABLE a (b REFERENCES c ON DELETE CASCADE ON UPDATE SET NULL)", "ALTER TABLE a ADD COLUMN b", "INSERT INTO a VALUES (1)"]) assert.ok(!risky(sql), sql);
+});
+

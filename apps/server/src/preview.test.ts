@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { after, afterEach, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Effect, Fiber } from "effect";
-import type { ProjectRow } from "./db.ts";
+import type { Target } from "./preview.ts";
 import { fakeApp, freePort } from "./fake.ts";
 
 const home = mkdtempSync(join(tmpdir(), "hewr-preview-"));
@@ -13,8 +13,8 @@ process.env.HEWR_DATA_DIR = join(home, "data");
 process.env.HEWR_PROJECTS_DIR = join(home, "apps");
 const preview = await import("./preview.ts");
 const { closePreview, previewState } = preview;
-const restartPreview = (project: ProjectRow) => Effect.runPromise(preview.restartPreview(project));
-const openPreview = (project: ProjectRow) => Effect.runPromise(preview.openPreview(project));
+const restartPreview = (project: Target) => Effect.runPromise(preview.restartPreview(project));
+const openPreview = (project: Target) => Effect.runPromise(preview.openPreview(project));
 const { exec, killAll } = await import("./proc.ts");
 afterEach(() => closePreview("app"));
 after(() => {
@@ -22,12 +22,12 @@ after(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-async function newApp(): Promise<ProjectRow> {
+async function newApp(): Promise<Target> {
   const path = mkdtempSync(join(home, "app-"));
   fakeApp(path);
-  return { id: "app", name: "App", path, port: await freePort(), session: null, note: null, lastRequest: "", updatedAt: 0 };
+  return { id: "app", path, port: await freePort() };
 }
-const urlOf = (project: ProjectRow) => `http://127.0.0.1:${project.port}`;
+const urlOf = (project: Target) => `http://127.0.0.1:${project.port}`;
 
 test("closing a preview that is still starting keeps it closed", async () => {
   const project = await newApp();

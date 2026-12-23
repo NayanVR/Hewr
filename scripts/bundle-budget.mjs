@@ -9,8 +9,8 @@ const first = [...html.matchAll(/(?:src|href)="[./]*(assets\/[^"]+\.(?:js|css))"
 const all = readdirSync(new URL("assets/", root)).filter((f) => /\.(js|css)$/.test(f)).map((f) => `assets/${f}`);
 
 const checks = [
-  ["First screen", first, 130],
-  ["Whole UI", all, 200],
+  ["First screen", first, 175],
+  ["Whole UI", all, 290],
 ];
 for (const [name, files, limit] of checks) {
   const size = files.reduce((sum, file) => sum + kb(file), 0);

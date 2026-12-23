@@ -1,5 +1,7 @@
 import { ArrowUp, Square, X } from "lucide-react";
 import { type ReactNode, type RefObject, useEffect, useState } from "react";
+import { cn } from "cn";
+import { Button } from "@/components/ui/button";
 
 const read = (key: string) => {
   try {
@@ -62,7 +64,7 @@ export function Composer({
 
   return (
     <form
-      className="rounded-xl border border-control bg-sheet focus-within:border-accent"
+      className="@container rounded-2xl border border-input bg-card shadow-float transition-colors focus-within:border-ring"
       onSubmit={(e) => {
         e.preventDefault();
         void submit();
@@ -70,9 +72,9 @@ export function Composer({
     >
       {about && (
         <div className="flex px-2 pt-2">
-          <span className="flex min-w-0 items-center gap-1 rounded-md bg-well py-0.5 pr-0.5 pl-2">
+          <span className="flex min-w-0 items-center gap-1 rounded-md bg-muted py-0.5 pr-0.5 pl-2">
             <span className="truncate">{about}</span>
-            <button type="button" aria-label="Remove" className="rounded p-1 hover:bg-edge" onClick={onClearAbout}>
+            <button type="button" aria-label="Remove" className="rounded p-1 hover:bg-accent" onClick={onClearAbout}>
               <X size={14} />
             </button>
           </span>
@@ -92,21 +94,22 @@ export function Composer({
           e.preventDefault();
           void submit();
         }}
-        className={`selectable block field-sizing-content max-h-60 w-full resize-none bg-transparent outline-none ${
-          large ? "min-h-24 px-4 pt-3.5 text-base" : "min-h-16 px-3 pt-2.5"
-        }`}
+        className={cn(
+          "selectable block field-sizing-content max-h-60 w-full resize-none bg-transparent leading-relaxed outline-none placeholder:text-muted-foreground",
+          large ? "min-h-28 px-5 pt-4 text-base" : "min-h-16 px-3.5 pt-3",
+        )}
       />
       <div className="flex items-center gap-1 p-2">
         {tools}
         <span className="flex-1" />
         {running ? (
-          <button type="button" className="btn btn-line" onClick={onStop}>
-            <Square size={12} fill="currentColor" /> Stop
-          </button>
+          <Button size="icon" className="rounded-full" aria-label="Stop" title="Stop" onClick={onStop}>
+            <Square className="size-3" fill="currentColor" />
+          </Button>
         ) : (
-          <button type="submit" className={`btn btn-main ${large ? "" : "btn-icon"}`} disabled={!canSend} aria-label={large ? undefined : "Send"}>
-            {large ? sending ? "Starting…" : "Start building" : <ArrowUp size={18} />}
-          </button>
+          <Button type="submit" size={large ? "lg" : "icon"} className={cn("rounded-full", large && "px-4")} disabled={!canSend} aria-label={large ? undefined : "Send"}>
+            {large ? sending ? "Starting…" : "Start building" : <ArrowUp />}
+          </Button>
         )}
       </div>
     </form>
