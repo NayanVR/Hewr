@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { Effect } from "effect";
+import { cleanUp } from "./fake.ts";
 import { fakeCloudflare } from "./cloudflare.fake.ts";
 
 const home = mkdtempSync(join(tmpdir(), "hewr-signin-"));
@@ -22,7 +23,7 @@ const nothing = () => {};
 
 after(() => {
   fake.close();
-  rmSync(home, { recursive: true, force: true });
+  cleanUp(home);
 });
 
 test("signing in connects, stays connected, and disconnecting ends it at Cloudflare too", async () => {

@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { Effect, Stream } from "effect";
+import { cleanUp } from "./fake.ts";
 import { fakeOpenAI } from "./codex.fake.ts";
 import type { AgentEvent } from "./translate.ts";
 
-const home = realpathSync.native(mkdtempSync(join(tmpdir(), "hewr-codex-")));
+// Like a real one, in the user's own folder; Codex treats the one for temporary files differently.
+const home = realpathSync.native(mkdtempSync(join(process.platform === "win32" ? homedir() : tmpdir(), "hewr-codex-")));
 process.env.HEWR_DATA_DIR = join(home, "data");
 process.env.HEWR_PROJECTS_DIR = join(home, "apps");
 process.env.CODEX_HOME = join(home, "codex");
@@ -18,7 +20,7 @@ const { killAll } = await import("./proc.ts");
 prepareDirs();
 after(() => {
   killAll("SIGKILL");
-  rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  cleanUp(home);
 });
 
 test("only adding and removing packages may leave the fence", () => {
@@ -56,7 +58,7 @@ test("problems from Codex are told apart", () => {
 });
 
 // The real one, with a pretend OpenAI behind it. What matters most is what it cannot do.
-test("the real Codex builds, remembers, and cannot leave the app", { skip: !findCommand("codex") && "Codex is not installed" }, async () => {
+test("the real Codex builds, remembers, and cannot leave the app", { skip: !findCommand("codex") && "Codex is not installed" }, async (t) => {
   const cwd = join(home, "apps/shop");
   mkdirSync(cwd, { recursive: true });
   mkdirSync(join(home, "codex"));
@@ -74,6 +76,7 @@ test("the real Codex builds, remembers, and cannot leave the app", { skip: !find
     [{ text: "I remember." }],
     { status: 429, error: { type: "usage_limit_reached", message: "The usage limit has been reached", resets_at: 2_000_000_000 } },
   ]);
+  t.after(openai.close);
   writeFileSync(
     join(home, "codex/config.toml"),
     `model_provider = "fake"\n[model_providers.fake]\nname = "fake"\nbase_url = "${openai.url}"\nwire_api = "responses"\nrequires_openai_auth = false\n[mcp_servers.mine]\ncommand = "should-not-start"\n${process.platform === "win32" ? '[windows]\nsandbox = "elevated"\n' : ""}`,
@@ -107,5 +110,4 @@ test("the real Codex builds, remembers, and cannot leave the app", { skip: !find
   assert.equal(limited.t === "end" && limited.problem?.code, "limit", JSON.stringify(limited));
   const lost = (await talk("01a2a42c-8379-7f33-974e-449270c9a8ae", "hi")).at(-1)!;
   assert.equal(lost.t === "end" && lost.problem?.lost, true, JSON.stringify(lost));
-  openai.close();
 });

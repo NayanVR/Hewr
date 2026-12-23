@@ -3,14 +3,14 @@
 // Needs `codex` on the PATH. Everything goes in a temporary folder; no account, no cost.
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fakeOpenAI } from "../apps/server/src/codex.fake.ts";
 
 const [program, picture = "smoke.png"] = process.argv.slice(2);
 const win = process.platform === "win32";
-const home = realpathSync.native(mkdtempSync(join(tmpdir(), "hewr-smoke-")));
+const home = realpathSync.native(mkdtempSync(join(win ? homedir() : tmpdir(), "hewr-smoke-")));
 const env = { ...process.env, HEWR_DATA_DIR: join(home, "data"), HEWR_PROJECTS_DIR: join(home, "apps"), CODEX_HOME: join(home, "codex"), CLAUDE_CONFIG_DIR: join(home, "claude") };
 for (const dir of [env.CODEX_HOME, env.CLAUDE_CONFIG_DIR]) mkdirSync(dir);
 const openai = await fakeOpenAI([
@@ -81,7 +81,11 @@ try {
     box.dispatchEvent(new Event("input", { bubbles: true })); })()`);
   await until("a wish was typed", `!!${button("Start building")}`);
   await js(`${button("Start building")}.click()`);
-  await until("Codex answered", has("Your app is ready."), 240);
+  await until("Codex answered", `${has("Your app is ready.")} || ${has("this wasn’t finished")}`, 240);
+  if (await js(has("this wasn’t finished"))) {
+    await js(`document.querySelectorAll("details").forEach((details) => (details.open = true))`);
+    throw new Error("Codex could not do it");
+  }
   await until("it became part of the app", has("Added to your app"));
   await until("the preview shows it", `!!document.querySelector("section[aria-label=Preview] iframe")`, 120);
   await sleep(2_000);

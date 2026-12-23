@@ -45,7 +45,7 @@ version 3. Import from `effect/Schema` by name in contracts: destructuring `Sche
   forward its credentials, and never pass on API keys found in the environment.
 - **Loopback and a token.** The server listens on 127.0.0.1 only, and every request presents the token, new at each launch.
 - **The AI stays inside the project.** Claude gets file tools plus a few pnpm commands. Codex gets a shell in a fence the
-  computer enforces (`FENCE` in `codex.ts`): this app only, no internet, no keys. Only `mayLeave` lets a command out. If the
+  computer enforces (`fence` in `codex.ts`): this app only, no internet, no keys. Only `mayLeave` lets a command out. If the
   fence isn't confirmed, nothing runs. The app itself is not fenced: the preview runs what was built, like any program.
 - **A closed window cancels only questions.** Effect RPC interrupts a request when its client goes away. Whatever changes
   something goes through `finish` in `router.ts`, so a reload cannot cut an install or a cloud change in half.
@@ -160,9 +160,10 @@ HEWR_CLOUDFLARE_URL=http://127.0.0.1:4799 pnpm dev:web    # signing in, or any 2
 
 ## Windows
 
-`.github/workflows/windows.yml` runs the tests on Windows, builds the installer, installs it, and has `scripts/smoke.mjs` build
-an app in it with the real Codex and the pretend OpenAI. The installer is kept with each run, under `hewr-windows`. It isn't
-signed, so Windows warns first: More info, then Run anyway. The same check works on a Mac, after `pnpm package`:
+`.github/workflows/windows.yml` runs the tests on Windows, builds the installer and installs it. The installer is kept with each run, under `hewr-windows`. It isn't
+signed, so Windows warns first: More info, then Run anyway. 
+`scripts/smoke.mjs` opens the finished app and builds something in it, with the real Codex and the pretend OpenAI. It is run by
+hand, for example after `pnpm package`:
 
 ```bash
 node scripts/smoke.mjs apps/desktop/release/mac-arm64/Hewr.app/Contents/MacOS/Hewr

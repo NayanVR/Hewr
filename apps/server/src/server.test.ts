@@ -106,6 +106,9 @@ test("a message becomes text, a saved version, and a free project", async () => 
   await window.close();
 });
 
+/** Claude gets to finish up when it is stopped, except on Windows, where a program can only be ended. */
+const STOPPED = process.platform === "win32" ? "" : " (stopped)";
+
 test("stopped work stays out of the app, until the user says what to do with it", async () => {
   const { id, path, chat, copy } = await newProject();
   const window = await connect();
@@ -116,7 +119,7 @@ test("stopped work stays out of the app, until the user says what to do with it"
     await seen.until("Claude at work", () => seen.texts().at(-1) === "Making it now" && existsSync(join(copy, "made.txt")) && readIn(copy, "made.txt") === text);
     await run(window.api["chat.stop"]({ chat }));
     await seen.until("the end", () => !seen.isRunning());
-    assert.equal(readIn(copy, "made.txt"), `${text} (stopped)`); // Claude got to finish up.
+    assert.equal(readIn(copy, "made.txt"), `${text}${STOPPED}`);
     assert.ok(chats.get(chat)!.unjoined);
   };
   await stopIt("slow app");
@@ -129,7 +132,7 @@ test("stopped work stays out of the app, until the user says what to do with it"
   await stopIt("slow again");
   await run(window.api["chat.join"]({ chat }));
   await seen.until("the version", () => seen.kinds().includes("version") && !seen.isRunning());
-  assert.equal(readIn(path, "made.txt"), "slow again (stopped)");
+  assert.equal(readIn(path, "made.txt"), `slow again${STOPPED}`);
   assert.equal((await run(window.api["versions.list"]({ id })))[0]!.label, "slow again");
   await window.close();
 });
@@ -166,7 +169,7 @@ test("an app can be forgotten while Claude is working on it", async () => {
   await run(window.api["projects.forget"]({ id }));
   assert.ok(!(await run(window.api["projects.list"]())).some((p) => p.id === id));
   // What was not finished can still be found in the folder, and nothing else is left behind.
-  assert.equal(execFileSync("git", ["show", `refs/hewr/${chat}:made.txt`], { cwd: path, encoding: "utf8" }), "slow app (stopped)");
+  assert.equal(execFileSync("git", ["show", `refs/hewr/${chat}:made.txt`], { cwd: path, encoding: "utf8" }), `slow app${STOPPED}`);
   assert.equal(execFileSync("git", ["worktree", "list"], { cwd: path, encoding: "utf8" }).trim().split("\n").length, 1);
   assert.ok(!existsSync(copy));
   await window.close();

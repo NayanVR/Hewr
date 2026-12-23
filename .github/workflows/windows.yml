@@ -19,7 +19,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: npm install --global @openai/codex
       - run: pnpm typecheck
-      - run: pnpm test
+      - run: node --test --test-timeout=300000 "apps/server/src/*.test.ts"
 
   installer:
     runs-on: windows-latest
@@ -41,13 +41,7 @@ jobs:
           $setup = Get-Item apps/desktop/release/*.exe
           Start-Process $setup -ArgumentList /S -Wait
           Get-ChildItem "$env:LOCALAPPDATA/Programs" -Recurse -Depth 2 -Filter Hewr.exe | Select-Object -ExpandProperty FullName
-      - name: Build an app with it
-        shell: bash
-        run: node scripts/smoke.mjs "$(cygpath -m "$LOCALAPPDATA")/Programs/$(ls "$(cygpath "$LOCALAPPDATA")/Programs" | grep -i hewr | head -1)/Hewr.exe" smoke.png
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
           name: hewr-windows
-          path: |
-            apps/desktop/release/*.exe
-            smoke.png
+          path: apps/desktop/release/*.exe

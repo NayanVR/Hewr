@@ -1,5 +1,6 @@
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { type ProviderStatus, Refused, type StepAction } from "@hewr/contracts";
 import { Effect, Queue, Semaphore, Stream } from "effect";
@@ -189,17 +190,21 @@ Adding or removing a package has to leave that fence: run exactly \`pnpm add <na
 chained or piped, and ask for escalated permissions for it. That is always granted. Nothing else is, so do not ask.
 \`pnpm run check\` works without. Do not start servers, and do not use git: every message is saved as a version by itself.`;
 
+/** What an app's commands use, besides the app itself: our pnpm and the runtime it is started with. */
+const NEEDED = [join(dataDir, "bin"), join(dataDir, "fallback-bin"), serverRoot, win ? dirname(process.execPath) : process.execPath];
+/** It starts itself again inside the fence, to change files. Its programs are next to or below the one that is started. */
+const codexFolder = () => dirname(dirname(realpathSync(findCommand("codex")!.at(-1)!)));
+const readable = (paths: string[]) => Object.fromEntries(paths.map((path) => [path, "read"]));
 /** The fence. Codex enforces it with the computer's own means, also on whatever its commands start. */
-const FENCE = {
-  extends: ":workspace",
-  filesystem: {
-    // Everything personal is closed, Hewr's own folder with the user's keys included. Then what an app needs is opened.
-    [homedir()]: "deny",
-    [dataDir]: "deny",
-    ...Object.fromEntries([projectsDir, join(dataDir, "bin"), join(dataDir, "fallback-bin"), serverRoot, process.execPath].map((path) => [path, "read"])),
-  },
+const fence = () => ({
+  ...(win
+    ? // Commands run as a Windows user of their own there, which can open nothing until it is allowed. Closing a folder
+      // instead would have Windows mark every file in it, and it refuses to open the app inside a closed one.
+      { filesystem: { ":minimal": "read", ":workspace_roots": { ".": "write", ".git": "read" }, ...readable([...NEEDED, codexFolder()]) } }
+    : // Everything personal is closed, Hewr's own folder with the user's keys included. Then what an app needs is opened.
+      { extends: ":workspace", filesystem: { [homedir()]: "deny", [dataDir]: "deny", ...readable([projectsDir, ...NEEDED]) } }),
   network: { enabled: false },
-};
+});
 /** The user's own hooks, plugins and helpers are for their terminal, not for this. */
 const PLAIN = {
   "features.hooks": false,
@@ -239,7 +244,7 @@ export function createTranslator(cwd: string) {
       }
       case "fileChange": {
         const [change] = item.changes ?? [];
-        const names = (item.changes as Json[]).map(({ path }) => relative(cwd, path)).join("\n");
+        const names = (item.changes as Json[]).map(({ path }) => relative(cwd, path).replaceAll("\\", "/")).join("\n");
         if (!change) return { action: "change", label: "Making a change", detail: null };
         const made = change.kind?.type === "add";
         return { action: made ? "create" : "change", label: `${made ? "Writing" : "Changing"} the ${friendlyName(change.path)}`, detail: names };
@@ -341,7 +346,7 @@ export const run = (options: Run): Stream.Stream<AgentEvent> =>
           approvalsReviewer: "user",
           permissions: "hewr",
           developerInstructions: [VOICE, HANDS, options.wishes].filter(Boolean).join("\n\n"),
-          config: { ...PLAIN, "permissions.hewr": FENCE, ...(helpers.length ? { mcp_servers: Object.fromEntries(helpers) } : {}) },
+          config: { ...PLAIN, "permissions.hewr": fence(), ...(helpers.length ? { mcp_servers: Object.fromEntries(helpers) } : {}) },
         };
         const opened = yield* ask(options.session ? "thread/resume" : "thread/start", {
           ...settings,

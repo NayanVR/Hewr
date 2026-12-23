@@ -6,7 +6,7 @@ import { chats, type ChatRow, type ProjectRow } from "./db.ts";
 import { nodeEnv, pnpmPath, projectsDir } from "./env.ts";
 import * as git from "./git.ts";
 import { installPackages } from "./preview.ts";
-import { exec } from "./proc.ts";
+import { exec, removeFolder } from "./proc.ts";
 
 /**
  * Every chat works in its own copy of the app, so chats never trip over each other. A copy lives beside the apps, where
@@ -77,7 +77,7 @@ const remove = Effect.fnUntraced(function* (project: ProjectRow, chat: string) {
   const cwd = pathOf(chat);
   if (!existsSync(cwd)) return;
   yield* git.removeCopy(project.path, cwd);
-  rmSync(cwd, { recursive: true, force: true, maxRetries: 3 });
+  yield* removeFolder(cwd);
 });
 
 /** The app leaves Hewr. Unfinished work stays findable in the app's own folder, under `refs/hewr`. */

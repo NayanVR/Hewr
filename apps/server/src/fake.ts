@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 
@@ -106,3 +106,12 @@ function program(dir: string, name: string, script: string) {
 }
 export const fakeClaude = (dir: string) => program(dir, "claude", CLAUDE);
 export const fakeCodex = (dir: string) => program(dir, "codex", CODEX);
+
+/** Removes a test's folder. On Windows our own open database holds it, and the machine is thrown away anyway. */
+export function cleanUp(home: string) {
+  try {
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  } catch (error) {
+    if (process.platform !== "win32") throw error;
+  }
+}

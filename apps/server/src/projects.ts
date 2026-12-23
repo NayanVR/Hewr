@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, rmSync } from "node:fs";
+import { cpSync, existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { Refused } from "@hewr/contracts";
 import { Effect } from "effect";
@@ -11,6 +11,7 @@ import * as git from "./git.ts";
 import { post } from "./hub.ts";
 import { nameFrom } from "./name.ts";
 import { mayBeOnline } from "./parts.ts";
+import { removeFolder } from "./proc.ts";
 import { closePreview, previewData } from "./preview.ts";
 
 export function change(project: ProjectRow, patch: ProjectPatch) {
@@ -97,5 +98,5 @@ export const forget = Effect.fnUntraced(function* (project: ProjectRow) {
   closePreview(project.id);
   yield* copies.removeAll(project);
   projects.remove(project.id);
-  rmSync(previewData(project.id), { recursive: true, force: true, maxRetries: 3 });
+  yield* removeFolder(previewData(project.id));
 });

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Effect } from "effect";
+import { cleanUp } from "./fake.ts";
 import { ACCOUNT, fakeCloudflare } from "./cloudflare.fake.ts";
 
 // The real OpenTofu and the real Cloudflare plugin, against a pretend Cloudflare. The first run downloads about 75 MB.
@@ -34,7 +35,7 @@ before(async () => {
 });
 after(() => {
   fake.close();
-  rmSync(home, { recursive: true, force: true }); // Removes the link to the tools, not the tools.
+  cleanUp(home); // Removes the link to the tools, not the tools.
 });
 
 type Needs = Record<string, "database" | "files" | "queue">;

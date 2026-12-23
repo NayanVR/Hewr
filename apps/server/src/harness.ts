@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { after } from "node:test";
@@ -11,7 +11,7 @@ import { Cause, Effect, Exit, Fiber, Layer, Scope, Stream } from "effect";
 import { Headers } from "effect/http";
 import { RpcClient, RpcMiddleware, RpcSerialization } from "effect/rpc";
 import { Socket } from "effect/socket";
-import { fakeApp, fakeClaude, fakeCodex, freePort } from "./fake.ts";
+import { cleanUp, fakeApp, fakeClaude, fakeCodex, freePort } from "./fake.ts";
 
 /** A real server with a stand-in Claude, and windows that talk to it. Importing this starts one. */
 
@@ -44,7 +44,7 @@ export const server = await run(serve(TOKEN).pipe(Scope.provide(scope)));
 after(async () => {
   await run(Scope.close(scope, Exit.void));
   killAll("SIGKILL");
-  rmSync(home, { recursive: true, force: true });
+  cleanUp(home);
   setImmediate(() => process.exit()); // Previews linger for a minute after their last viewer.
 });
 

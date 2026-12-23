@@ -37,7 +37,7 @@ export function friendlyName(path: string): string {
 export function describe(tool: string, input: Record<string, unknown>, cwd: string) {
   const str = (key: string) => (typeof input[key] === "string" ? (input[key] as string) : "");
   const path = str("file_path");
-  const detail = path ? relative(cwd, path) : str("command") || str("pattern") || str("query") || str("url") || null;
+  const detail = path ? relative(cwd, path).replaceAll("\\", "/") : str("command") || str("pattern") || str("query") || str("url") || null;
   const step = (action: StepAction, label: string) => ({ action, label, detail });
   switch (tool) {
     case "Write":
