@@ -1,0 +1,54 @@
+# Hewr is made on a Mac; this is where Windows is checked, and where its installer comes from.
+name: Windows
+on:
+  pull_request:
+  push: { branches: [main] }
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: "windows-${{ github.ref }}", cancel-in-progress: true }
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+        with: { version: 10 }
+      - uses: actions/setup-node@v5
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: npm install --global @openai/codex
+      - run: pnpm typecheck
+      - run: pnpm test
+
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+        with: { version: 10 }
+      - uses: actions/setup-node@v5
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: npm install --global @openai/codex
+      - run: pnpm build
+      - run: pnpm budget
+      - run: pnpm --filter @hewr/desktop exec electron-builder --win nsis --publish never
+      - name: Install it
+        shell: pwsh
+        run: |
+          $setup = Get-Item apps/desktop/release/*.exe
+          Start-Process $setup -ArgumentList /S -Wait
+          Get-ChildItem "$env:LOCALAPPDATA/Programs" -Recurse -Depth 2 -Filter Hewr.exe | Select-Object -ExpandProperty FullName
+      - name: Build an app with it
+        shell: bash
+        run: node scripts/smoke.mjs "$(cygpath -m "$LOCALAPPDATA")/Programs/$(ls "$(cygpath "$LOCALAPPDATA")/Programs" | grep -i hewr | head -1)/Hewr.exe" smoke.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hewr-windows
+          path: |
+            apps/desktop/release/*.exe
+            smoke.png

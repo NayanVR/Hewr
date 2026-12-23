@@ -1,4 +1,5 @@
 import type { Part, PartsLogEntry, PartsPlan, PartsProblem, PartsView } from "@hewr/contracts";
+import { cn } from "cn";
 import { CircleAlert, CircleCheck, CircleDashed } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -198,7 +199,7 @@ function KeyForm({ submit }: { submit: (event: FormEvent<HTMLFormElement>) => vo
   return (
     <form className="mt-3 space-y-3" onSubmit={submit}>
       <p className="text-muted-foreground">On Cloudflare’s page choose Continue, then Create, and copy the key here.</p>
-      <a className={buttonVariants({ variant: "outline" })} href={KEY_PAGE} target="_blank" rel="noreferrer">
+      <a className={cn(buttonVariants({ variant: "outline" }))} href={KEY_PAGE} target="_blank" rel="noreferrer">
         Get a key from Cloudflare
       </a>
       <Field>

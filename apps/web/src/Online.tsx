@@ -1,6 +1,7 @@
 import type { PartsView } from "@hewr/contracts";
 import { PageTitle, Section } from "@/components/page.tsx";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { cn } from "cn";
 import { api, attempt } from "./api.ts";
 import { ago } from "./Home.tsx";
 import { Connect, Doing, History, isPending, Parts, Review, Trouble, useWork, type Work } from "./Parts.tsx";
@@ -79,7 +80,7 @@ function Website({ view, work }: { view: PartsView; work: Work }) {
       <Doing work={work} about="site" />
       {doing?.label === SIGNING_IN && (
         <div className="flex gap-2">
-          <a className={buttonVariants({ variant: "outline" })} href="http://localhost:8976/" target="_blank" rel="noreferrer">
+          <a className={cn(buttonVariants({ variant: "outline" }))} href="http://localhost:8976/" target="_blank" rel="noreferrer">
             Open the page again
           </a>
           <Button variant="ghost" onClick={() => void attempt(api("parts.disconnect", { id }))}>
