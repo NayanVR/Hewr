@@ -1,17 +1,20 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Effect, Fiber } from "effect";
 import type { ProjectRow } from "./db.ts";
+import { fakeApp, freePort } from "./fake.ts";
 
 const home = mkdtempSync(join(tmpdir(), "hewr-preview-"));
 process.env.HEWR_DATA_DIR = join(home, "data");
 process.env.HEWR_PROJECTS_DIR = join(home, "apps");
-const { closePreview, openPreview, previewState } = await import("./preview.ts");
+const preview = await import("./preview.ts");
+const { closePreview, previewState } = preview;
+const restartPreview = (project: ProjectRow) => Effect.runPromise(preview.restartPreview(project));
+const openPreview = (project: ProjectRow) => Effect.runPromise(preview.openPreview(project));
 const { exec, killAll } = await import("./proc.ts");
 afterEach(() => closePreview("app"));
 after(() => {
@@ -19,39 +22,15 @@ after(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-// Stands in for Vite: slow to start, and slow to let go of its port when asked to stop.
-const VITE = `import { existsSync } from "node:fs";
-import { createServer as http } from "node:http";
-process.on("SIGTERM", () => setTimeout(() => process.exit(0), 300));
-export const createServer = async ({ server }) => ({
-  listen: async () => {
-    await new Promise((r) => setTimeout(r, 300));
-    await new Promise((r) => http().listen(server.port, server.host, r));
-    if (existsSync("crash")) setTimeout(() => process.exit(1), 100);
-  },
-});`;
-
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const probe = createServer().listen(0, "127.0.0.1", () => {
-      const { port } = probe.address() as { port: number };
-      probe.close(() => resolve(port));
-    });
-  });
-
-async function fakeApp(): Promise<ProjectRow> {
+async function newApp(): Promise<ProjectRow> {
   const path = mkdtempSync(join(home, "app-"));
-  mkdirSync(join(path, "node_modules/vite"), { recursive: true });
-  writeFileSync(join(path, "node_modules/.modules.yaml"), "");
-  writeFileSync(join(path, "node_modules/vite/package.json"), '{"name":"vite","type":"module","exports":"./index.js"}');
-  writeFileSync(join(path, "node_modules/vite/index.js"), VITE);
-  writeFileSync(join(path, "package.json"), "{}");
+  fakeApp(path);
   return { id: "app", name: "App", path, port: await freePort(), session: null, note: null, lastRequest: "", updatedAt: 0 };
 }
 const urlOf = (project: ProjectRow) => `http://127.0.0.1:${project.port}`;
 
 test("closing a preview that is still starting keeps it closed", async () => {
-  const project = await fakeApp();
+  const project = await newApp();
   const opening = openPreview(project);
   await sleep(100);
   assert.equal(previewState("app").phase, "starting");
@@ -63,26 +42,24 @@ test("closing a preview that is still starting keeps it closed", async () => {
 });
 
 test("restarting keeps the app's address", async () => {
-  const project = await fakeApp();
+  const project = await newApp();
   await openPreview(project);
   assert.equal(previewState("app").url, urlOf(project));
-  closePreview("app");
-  await openPreview(project);
+  await restartPreview(project);
   assert.equal(previewState("app").url, urlOf(project));
 });
 
 test("whoever waits for a preview also waits through a restart", async () => {
-  const project = await fakeApp();
+  const project = await newApp();
   const first = openPreview(project);
   await sleep(100);
-  closePreview("app");
-  void openPreview(project);
+  void restartPreview(project);
   await first;
   assert.equal(previewState("app").phase, "ready");
 });
 
 test("a preview that dies says so, and can be opened again", async () => {
-  const project = await fakeApp();
+  const project = await newApp();
   writeFileSync(join(project.path, "crash"), "");
   await openPreview(project);
   assert.equal(previewState("app").phase, "ready");

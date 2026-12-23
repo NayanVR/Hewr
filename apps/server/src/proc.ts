@@ -29,18 +29,18 @@ export function killAll(signal?: NodeJS.Signals) {
 
 export type Result = { code: number; out: string };
 
-/** Stop a process and wait until it is gone. One that ignores the request for 3 seconds is forced. */
-export const stopped = (child: ChildProcess) =>
+/** Stop a process and wait until it and its output are finished. One that ignores the request for 3 seconds is forced. */
+export const stopped = (child: ChildProcess, signal?: NodeJS.Signals) =>
   Effect.callback<void>((resume) => {
-    if (!live.has(child)) return resume(Effect.void);
-    kill(child);
-    if (!child.pid || child.exitCode !== null || child.signalCode !== null) return resume(Effect.void);
-    const force = setTimeout(() => kill(child, "SIGKILL"), 3_000);
-    child.once("exit", () => {
-      clearTimeout(force);
-      resume(Effect.void);
-    });
-  });
+    if (!live.has(child) || !child.pid) return resume(Effect.void);
+    child.once("close", () => resume(Effect.void));
+    kill(child, signal);
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: "3 seconds", // Also the limit when a command it started holds its output open.
+      orElse: () => Effect.sync(() => kill(child, "SIGKILL")).pipe(Effect.andThen(Effect.sleep("200 millis"))),
+    }),
+  );
 
 /** Run to completion. Never fails: a command that cannot start is just a failed command. Interrupting it stops the process. */
 export const exec = (cmd: string, args: string[], options: SpawnOptions = {}) =>
@@ -56,7 +56,3 @@ export const exec = (cmd: string, args: string[], options: SpawnOptions = {}) =>
     child.once("close", (code) => resume(Effect.succeed({ code: code ?? -1, out })));
     return stopped(child); // Only used when interrupted.
   });
-
-/** `exec` for code that is not Effect yet. */
-export const run = (cmd: string, args: string[], options?: SpawnOptions): Promise<Result> =>
-  Effect.runPromise(exec(cmd, args, options));

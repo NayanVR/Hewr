@@ -7,11 +7,11 @@ import { useApp } from "./store.ts";
 export function Versions() {
   const id = useApp((s) => s.current!);
   const running = useApp((s) => s.open!.running);
-  const [versions, setVersions] = useState<Version[] | null>(null);
+  const [versions, setVersions] = useState<readonly Version[] | null>(null);
 
   const restore = async (sha: string) => {
     document.getElementById("versions")?.hidePopover();
-    await attempt(api.versions.restore.mutate({ id, sha }));
+    await attempt(api("versions.restore", { id, sha }));
   };
 
   return (
@@ -20,7 +20,7 @@ export function Versions() {
       popover="auto"
       className="menu w-96 max-w-[calc(100vw-16px)]"
       onToggle={async (e) => {
-        if (e.newState === "open") setVersions((await attempt(api.versions.list.query({ id }))) ?? []);
+        if (e.newState === "open") setVersions((await attempt(api("versions.list", { id }))) ?? []);
       }}
     >
       <div className="px-4 pt-3 pb-2">

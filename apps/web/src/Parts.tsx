@@ -47,7 +47,7 @@ export function Parts({ view }: { view: PartsView }) {
   const review = (remove: string[] = []) =>
     go(
       view.toolsReady ? "Working out what will change…" : "Getting ready. The first time downloads about 75 MB, so it can take a few minutes…",
-      api.parts.plan.mutate({ id, remove }),
+      api("parts.plan", { id, remove }),
     );
 
   const pending = view.parts.some((part) => PENDING.has(part.state));
@@ -77,7 +77,7 @@ export function Parts({ view }: { view: PartsView }) {
               <button
                 type="button"
                 className={danger ? "btn btn-line text-bad" : "btn btn-main"}
-                onClick={() => go("Making the changes…", api.parts.approve.mutate({ id, planId: plan.id }))}
+                onClick={() => go("Making the changes…", api("parts.approve", { id, planId: plan.id }))}
               >
                 {danger ? "Delete for good" : "Make these changes"}
               </button>
@@ -112,7 +112,7 @@ export function Parts({ view }: { view: PartsView }) {
         </p>
       ) : (
         <>
-          {!view.account && <Connect onConnect={(token) => go("Checking the key…", api.parts.connect.mutate({ id, token }))} />}
+          {!view.account && <Connect onConnect={(token) => go("Checking the key…", api("parts.connect", { id, token }))} />}
           {view.account && pending && !plan && (
             <button type="button" className="btn btn-main" disabled={running} onClick={() => review()}>
               See what will change
@@ -121,7 +121,7 @@ export function Parts({ view }: { view: PartsView }) {
           {view.account && (
             <p className="flex items-center gap-2 text-muted">
               <span className="min-w-0 flex-1 truncate">In your Cloudflare account, {view.account}</span>
-              <button type="button" className="btn h-7 px-2" onClick={() => go("Disconnecting…", api.parts.disconnect.mutate({ id }))}>
+              <button type="button" className="btn h-7 px-2" onClick={() => go("Disconnecting…", api("parts.disconnect", { id }))}>
                 Disconnect
               </button>
             </p>
@@ -192,11 +192,11 @@ function Connect({ onConnect }: { onConnect: (token: string) => Promise<PartsVie
 
 function History() {
   const id = useApp((s) => s.current!);
-  const [entries, setEntries] = useState<PartsLogEntry[] | null>(null);
+  const [entries, setEntries] = useState<readonly PartsLogEntry[] | null>(null);
   return (
     <details
       onToggle={async (e) => {
-        if (e.currentTarget.open) setEntries((await attempt(api.parts.history.query({ id }))) ?? []);
+        if (e.currentTarget.open) setEntries((await attempt(api("parts.history", { id }))) ?? []);
       }}
     >
       <summary className="text-muted">What happened before</summary>

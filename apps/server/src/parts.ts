@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Part, type PartChange, type PartKind, partKind, type PartsLogEntry, type PartsPlan, type PartsProblem, type PartsView } from "@hewr/contracts";
-import * as z from "zod";
+import { type Part, type PartChange, PartKind, type PartsLogEntry, type PartsPlan, type PartsProblem, type PartsView } from "@hewr/contracts";
+import { Cause, Effect, Schema } from "effect";
 import * as cloudflare from "./cloudflare.ts";
 import type { ProjectRow } from "./db.ts";
 import { dataDir } from "./env.ts";
-import { Problem, toProblem } from "./problem.ts";
+import { explain, Problem, toProblem } from "./problem.ts";
 import { CONFIG, prepareTools, tofu, toolsReady, writeLock } from "./tofu.ts";
 
 /**
@@ -21,31 +21,34 @@ type Target = Pick<ProjectRow, "id" | "path">;
 
 // Also keeps `${…}` out of OpenTofu's files, where it would be run as an expression.
 const KEY = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
-const needsFile = z.object({
-  needs: z
-    .record(z.string().regex(KEY), z.object({ type: partKind, label: z.string().trim().min(1).max(40).optional() }))
-    .refine((needs) => Object.keys(needs).length <= 20, "At most 20 parts"),
-});
+const NeedsFile = Schema.fromJsonString(
+  Schema.Struct({
+    needs: Schema.Record(
+      Schema.String,
+      Schema.Struct({ type: PartKind, label: Schema.optional(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(40))) }),
+    ).check(
+      // Checked here and not as a key type, so a bad name is an error. Skipped, it would look like something no longer needed.
+      Schema.makeFilter((needs) => {
+        const bad = Object.keys(needs).find((key) => !KEY.test(key));
+        if (bad !== undefined) return `"${bad}" is not a name Hewr can use`;
+        return Object.keys(needs).length <= 20 || "At most 20 parts";
+      }),
+    ),
+  }),
+);
 
 type Need = { kind: PartKind; key: string; label?: string | undefined };
 const idOf = (kind: PartKind, key: string) => `${kind}.${key}`;
 
 /** No file means no needs. An unreadable file must never mean that: it would propose removing things. */
-function readNeeds(path: string): Map<string, Need> {
+const readNeeds = Effect.fnUntraced(function* (path: string) {
   const file = join(path, "hewr.json");
-  if (!existsSync(file)) return new Map();
-  let detail: string;
-  try {
-    const parsed = needsFile.safeParse(JSON.parse(readFileSync(file, "utf8")));
-    if (parsed.success) {
-      return new Map(Object.entries(parsed.data.needs).map(([key, n]) => [idOf(n.type, key), { kind: n.type, key, label: n.label }]));
-    }
-    detail = z.prettifyError(parsed.error);
-  } catch (error) {
-    detail = String(error);
-  }
-  throw new Problem("Hewr can’t read the list of what this app needs, so it won’t change anything.", `hewr.json: ${detail}`);
-}
+  if (!existsSync(file)) return new Map<string, Need>();
+  const { needs } = yield* Effect.try({ try: () => Schema.decodeUnknownSync(NeedsFile)(readFileSync(file, "utf8")), catch: String }).pipe(
+    Effect.mapError((detail) => new Problem("Hewr can’t read the list of what this app needs, so it won’t change anything.", `hewr.json: ${detail}`)),
+  );
+  return new Map(Object.entries(needs).map(([key, n]): [string, Need] => [idOf(n.type, key), { kind: n.type, key, label: n.label }]));
+});
 
 /* ---------- what each kind is ---------- */
 
@@ -76,6 +79,7 @@ const KINDS: Record<PartKind, { type: string; nameField: string; holdsData: bool
     cost: "Free for about 3,000 messages a day. More needs Cloudflare’s paid plan, from $5 a month.",
   },
 };
+const kindOfType = (type: string) => PartKind.literals.find((kind) => KINDS[kind].type === type);
 const kindOf = (id: string) => id.slice(0, id.indexOf(".")) as PartKind;
 const keyOf = (id: string) => id.slice(id.indexOf(".") + 1);
 const addressOf = (id: string) => `${KINDS[kindOf(id)].type}.${keyOf(id)}`;
@@ -99,7 +103,7 @@ function readRecord(project: Target): Recorded | null {
     const state = JSON.parse(readFileSync(file, "utf8"));
     const recorded: Recorded = new Map();
     for (const resource of state.resources) {
-      const kind = partKind.options.find((k) => KINDS[k].type === resource.type);
+      const kind = kindOfType(resource.type);
       if (kind && resource.instances.length) recorded.set(idOf(kind, resource.name), { account: resource.instances[0].attributes.account_id });
     }
     return recorded;
@@ -108,22 +112,25 @@ function readRecord(project: Target): Recorded | null {
   }
 }
 
-async function look(project: Target, connection: cloudflare.Connection) {
+const look = Effect.fnUntraced(function* (project: Target, connection: cloudflare.Connection) {
   const prefix = prefixOf(project);
   const cloud = new Map<string, string>();
-  for (const { kind, name, cloudId } of await cloudflare.list(connection, prefix)) {
+  for (const { kind, name, cloudId } of yield* cloudflare.list(connection, prefix)) {
     const key = name.slice(prefix.length);
     if (KEY.test(key) && !cloud.has(idOf(kind, key))) cloud.set(idOf(kind, key), cloudId);
   }
   return cloud;
-}
+});
 
 function sameAccount(recorded: Recorded, connection: cloudflare.Connection) {
   for (const { account } of recorded.values()) {
     if (account !== connection.account) {
-      throw new Problem("This app’s parts are in a different Cloudflare account. Connect that one to see or change them.", `recorded in ${account}`);
+      return Effect.fail(
+        new Problem("This app’s parts are in a different Cloudflare account. Connect that one to see or change them.", `recorded in ${account}`),
+      );
     }
   }
+  return Effect.void;
 }
 
 /* ---------- the check on every plan ---------- */
@@ -138,7 +145,7 @@ export function checkPlan(plan: any, allowed: { keep: Set<string>; remove: Set<s
   if (!String(plan?.format_version).startsWith("1.") || plan.errored === true) throw new Problem(REFUSED, "The plan is not in a form Hewr knows.");
   const steps: { id: string; action: Action }[] = [];
   for (const { type, name, change } of plan.resource_changes ?? []) {
-    const kind = partKind.options.find((k) => KINDS[k].type === type);
+    const kind = kindOfType(type);
     const id = kind && idOf(kind, name);
     const does = [...(change?.actions ?? [])].join("+");
     if (id && allowed.keep.has(id)) {
@@ -187,24 +194,37 @@ const nameOf = (id: string, needs: Map<string, Need>) => {
 const plans = new Map<string, PartsPlan>();
 const busy = new Set<string>();
 
-/** Never throws: whatever goes wrong is part of what is shown. */
-export async function status(project: Target, earlier: PartsProblem | null = null): Promise<PartsView> {
+/** Anything that went wrong, expected or not, as something to show. */
+const shown = (cause: Cause.Cause<Problem>) => toProblem(Cause.squash(cause));
+
+/** Never fails: whatever goes wrong is part of what is shown. */
+export const status = Effect.fnUntraced(function* (project: Target, earlier: PartsProblem | null = null) {
   const connection = cloudflare.connection();
-  const view: PartsView = { account: connection?.name ?? null, toolsReady: toolsReady(), parts: [], plan: null, problem: earlier };
+  let problem = earlier;
   let needs = new Map<string, Need>();
   let recorded: Recorded = new Map();
   let cloud: Map<string, string> | null = null;
-  try {
+  yield* Effect.gen(function* () {
     recorded = readRecord(project) ?? recorded;
-    needs = readNeeds(project.path);
+    needs = yield* readNeeds(project.path);
     // An app that needs nothing costs nothing: no request is made for it.
     if (connection && (needs.size || existsSync(folder(project)))) {
-      sameAccount(recorded, connection);
-      cloud = await look(project, connection);
+      yield* sameAccount(recorded, connection);
+      cloud = yield* look(project, connection);
     }
-  } catch (error) {
-    view.problem ??= toProblem(error);
-  }
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.sync(() => {
+        problem ??= shown(cause);
+      }),
+    ),
+  );
+  const view: PartsView = { account: connection?.name ?? null, toolsReady: toolsReady(), parts: partsOf(needs, recorded, cloud), plan: null, problem };
+  return view;
+});
+
+function partsOf(needs: Map<string, Need>, recorded: Recorded, cloud: Map<string, string> | null): Part[] {
+  const parts: Part[] = [];
   const stateOf = (id: string): Part["state"] => {
     if (!cloud) return recorded.has(id) ? "unknown" : "new";
     if (!needs.has(id)) return holdsData(id) ? "unused" : "leaving";
@@ -213,82 +233,89 @@ export async function status(project: Target, earlier: PartsProblem | null = nul
   };
   for (const id of new Set([...needs.keys(), ...recorded.keys(), ...(cloud?.keys() ?? [])])) {
     if (cloud && !needs.has(id) && !cloud.has(id)) continue; // Not needed and already gone.
-    view.parts.push({ id, kind: kindOf(id), name: nameOf(id, needs), state: stateOf(id) });
+    parts.push({ id, kind: kindOf(id), name: nameOf(id, needs), state: stateOf(id) });
   }
-  return view;
+  return parts;
 }
 
-async function exclusive(project: Target, work: () => Promise<PartsPlan | null>): Promise<PartsView> {
-  if (busy.has(project.id)) return status(project, { text: "Hewr is already working on this.", detail: "" });
-  busy.add(project.id);
-  try {
-    const plan = await work();
-    return { ...(await status(project)), plan };
-  } catch (error) {
-    const problem = toProblem(error);
-    log(project, problem.text, problem.detail || null);
-    return await status(project, problem);
-  } finally {
-    busy.delete(project.id);
-  }
-}
+const exclusive = (project: Target, work: Effect.Effect<PartsPlan | null, Problem>): Effect.Effect<PartsView> =>
+  Effect.suspend(() => {
+    if (busy.has(project.id)) return status(project, { text: "Hewr is already working on this.", detail: "" });
+    busy.add(project.id);
+    return work.pipe(
+      Effect.flatMap((plan) => Effect.map(status(project), (view) => ({ ...view, plan }))),
+      Effect.catchCause((cause) => {
+        const problem = shown(cause);
+        log(project, problem.text, problem.detail || null);
+        return status(project, problem);
+      }),
+      Effect.ensuring(Effect.sync(() => busy.delete(project.id))),
+    );
+  });
 
 /** Work out what would change. Changes nothing. `remove` names unused parts whose data the user chose to delete. */
-export const plan = (project: Target, remove: string[] = []) =>
-  exclusive(project, async () => {
-    plans.delete(project.id);
-    const needs = readNeeds(project.path);
-    const connection = cloudflare.connection();
-    if (!connection) throw new Problem("Connect your Cloudflare account first.");
-    await prepareTools();
+export const plan = (project: Target, remove: readonly string[] = []) =>
+  exclusive(
+    project,
+    Effect.gen(function* () {
+      plans.delete(project.id);
+      const needs = yield* readNeeds(project.path);
+      const connection = cloudflare.connection();
+      if (!connection) return yield* new Problem("Connect your Cloudflare account first.");
+      yield* prepareTools;
 
-    const cwd = folder(project);
-    mkdirSync(cwd, { recursive: true });
-    let recorded = readRecord(project);
-    if (!recorded) {
-      renameSync(stateFile(project), `${stateFile(project)}.unreadable-${Date.now()}`);
-      recorded = new Map();
-    }
-    sameAccount(recorded, connection);
-    const cloud = await look(project, connection);
+      const cwd = folder(project);
+      mkdirSync(cwd, { recursive: true });
+      let recorded = readRecord(project);
+      if (!recorded) {
+        renameSync(stateFile(project), `${stateFile(project)}.unreadable-${Date.now()}`);
+        recorded = new Map();
+      }
+      yield* sameAccount(recorded, connection);
+      const cloud = yield* look(project, connection);
 
-    const deleting = new Set(remove.filter((id) => partKind.safeParse(kindOf(id)).success && !needs.has(id) && cloud.has(id) && recorded.has(id)));
-    // Everything needed, plus everything that exists and may not go yet: data nobody chose to delete, and things
-    // that must be put on record before they can be removed.
-    const keep = new Set(needs.keys());
-    for (const id of cloud.keys()) if (!deleting.has(id) && (holdsData(id) || !recorded.has(id))) keep.add(id);
-    for (const id of recorded.keys()) if (!keep.has(id) && !holdsData(id)) deleting.add(id);
+      const deleting = new Set(remove.filter((id) => !needs.has(id) && cloud.has(id) && recorded.has(id)));
+      // Everything needed, plus everything that exists and may not go yet: data nobody chose to delete, and things
+      // that must be put on record before they can be removed.
+      const keep = new Set(needs.keys());
+      for (const id of cloud.keys()) if (!deleting.has(id) && (holdsData(id) || !recorded.has(id))) keep.add(id);
+      for (const id of recorded.keys()) if (!keep.has(id) && !holdsData(id)) deleting.add(id);
 
-    const resource: Record<string, Record<string, unknown>> = {};
-    for (const id of keep) {
-      const { type, nameField } = KINDS[kindOf(id)];
-      (resource[type] ??= {})[keyOf(id)] = {
-        account_id: connection.account,
-        [nameField]: prefixOf(project) + keyOf(id),
-        ...(holdsData(id) ? { lifecycle: { prevent_destroy: true } } : {}),
-      };
-    }
-    const adopt = [...keep].filter((id) => cloud.has(id) && !recorded.has(id));
-    writeLock(cwd);
-    writeFileSync(
-      join(cwd, "main.tf.json"),
-      JSON.stringify({
-        ...CONFIG,
-        ...(keep.size ? { resource } : {}),
-        ...(adopt.length
-          ? { import: adopt.map((id) => ({ to: addressOf(id), id: KINDS[kindOf(id)].importId(connection.account, cloud.get(id)!) })) }
-          : {}),
-      }),
-    );
+      const resource: Record<string, Record<string, unknown>> = {};
+      for (const id of keep) {
+        const { type, nameField } = KINDS[kindOf(id)];
+        (resource[type] ??= {})[keyOf(id)] = {
+          account_id: connection.account,
+          [nameField]: prefixOf(project) + keyOf(id),
+          ...(holdsData(id) ? { lifecycle: { prevent_destroy: true } } : {}),
+        };
+      }
+      const adopt = [...keep].filter((id) => cloud.has(id) && !recorded.has(id));
+      writeLock(cwd);
+      writeFileSync(
+        join(cwd, "main.tf.json"),
+        JSON.stringify({
+          ...CONFIG,
+          ...(keep.size ? { resource } : {}),
+          ...(adopt.length
+            ? { import: adopt.map((id) => ({ to: addressOf(id), id: KINDS[kindOf(id)].importId(connection.account, cloud.get(id)!) })) }
+            : {}),
+        }),
+      );
 
-    const failed = "Hewr couldn’t work out the change. Nothing was changed.";
-    await tofu(cwd, connection.token, ["plan", "-no-color", "-out=plan.bin"], failed);
-    const steps = checkPlan(JSON.parse(await tofu(cwd, connection.token, ["show", "-json", "plan.bin"], failed)), { keep, remove: deleting });
-    if (!steps.length) return null;
-    const next = { id: randomUUID(), changes: steps.map((step) => wording(step, nameOf(step.id, needs), recorded.has(step.id))) };
-    plans.set(project.id, next);
-    return next;
-  });
+      const failed = "Hewr couldn’t work out the change. Nothing was changed.";
+      yield* tofu(cwd, connection.token, ["plan", "-no-color", "-out=plan.bin"], failed);
+      const planned = yield* tofu(cwd, connection.token, ["show", "-json", "plan.bin"], failed);
+      const steps = yield* Effect.try({
+        try: () => checkPlan(JSON.parse(planned), { keep, remove: deleting }),
+        catch: (error) => (error instanceof Problem ? error : explain(String(error), failed)),
+      });
+      if (!steps.length) return null;
+      const next = { id: randomUUID(), changes: steps.map((step) => wording(step, nameOf(step.id, needs), recorded.has(step.id))) };
+      plans.set(project.id, next);
+      return next;
+    }),
+  );
 
 function wording({ id, action }: { id: string; action: Action }, name: string, existed: boolean): PartChange {
   const { what, cost } = KINDS[kindOf(id)];
@@ -312,29 +339,30 @@ function wording({ id, action }: { id: string; action: Action }, name: string, e
 
 /** Do exactly what was approved. If anything moved since, OpenTofu refuses the saved plan. */
 export const apply = (project: Target, planId: string) =>
-  exclusive(project, async () => {
-    const approved = plans.get(project.id);
-    plans.delete(project.id);
-    const connection = cloudflare.connection();
-    if (approved?.id !== planId || !connection) throw new Problem("Things changed since you looked. Please check the changes again.");
-    const cwd = folder(project);
-    const titles = approved.changes.map((c) => c.title).join(", ");
-    log(project, `Started: ${titles}`);
-    try {
-      await tofu(cwd, connection.token, ["apply", "-no-color", "plan.bin"], "The change didn’t finish. Check again to see where things stand and carry on.");
+  exclusive(
+    project,
+    Effect.gen(function* () {
+      const approved = plans.get(project.id);
+      plans.delete(project.id);
+      const connection = cloudflare.connection();
+      if (approved?.id !== planId || !connection) return yield* new Problem("Things changed since you looked. Please check the changes again.");
+      const cwd = folder(project);
+      const titles = approved.changes.map((c) => c.title).join(", ");
+      log(project, `Started: ${titles}`);
+      yield* tofu(
+        cwd,
+        connection.token,
+        ["apply", "-no-color", "plan.bin"],
+        "The change didn’t finish. Check again to see where things stand and carry on.",
+      ).pipe(Effect.ensuring(Effect.sync(() => rmSync(join(cwd, "plan.bin"), { force: true }))));
       log(project, `Done: ${titles}`);
-    } finally {
-      rmSync(join(cwd, "plan.bin"), { force: true });
-    }
-    return null;
-  });
+      return null;
+    }),
+  );
 
 /** Connecting may show another account's name, so the answer is a fresh look. */
-export async function connect(project: Target, token: string) {
-  try {
-    await cloudflare.connect(token);
-  } catch (error) {
-    return status(project, toProblem(error));
-  }
-  return status(project);
-}
+export const connect = (project: Target, token: string) =>
+  cloudflare.connect(token).pipe(
+    Effect.andThen(status(project)),
+    Effect.catchCause((cause) => status(project, shown(cause))),
+  );

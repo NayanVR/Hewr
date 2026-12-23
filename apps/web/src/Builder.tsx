@@ -1,4 +1,5 @@
-import { type About, previewMessage } from "@hewr/contracts";
+import { type About, PreviewMessage } from "@hewr/contracts";
+import { Option, Schema } from "effect";
 import { ArrowLeft, ExternalLink, History, Monitor, MousePointerClick, RotateCw, Smartphone } from "lucide-react";
 import { type KeyboardEvent, type PointerEvent, useCallback, useEffect, useRef, useState } from "react";
 import { api, attempt } from "./api.ts";
@@ -10,6 +11,7 @@ import { goHome, isReady, refreshParts, renameProject, useApp } from "./store.ts
 import { Versions } from "./Versions.tsx";
 import { Yours } from "./Yours.tsx";
 
+const readMessage = Schema.decodeUnknownOption(PreviewMessage);
 const WIDTH = { min: 320, max: 640, start: 400, key: "chat-width" };
 const clamp = (n: number) => Math.min(WIDTH.max, Math.max(WIDTH.min, n));
 
@@ -38,7 +40,7 @@ export function Builder() {
   useEffect(() => {
     const listen = (event: MessageEvent) => {
       if (!frame.current || event.source !== frame.current.contentWindow) return;
-      const { data } = previewMessage.safeParse(event.data);
+      const data = Option.getOrUndefined(readMessage(event.data));
       if (data?.type === "hewr:error") setError(data.message);
       if (data?.type === "hewr:clear") setError(null);
       if (data?.type === "hewr:cancel") setPicking(false);
@@ -75,7 +77,7 @@ export function Builder() {
         return false;
       }
       const sent = await attempt(
-        api.chat.send.mutate({ id: project.id, text, ...(context ? { about: context } : {}) }).then(() => true),
+        api("chat.send", { id: project.id, text, ...(context ? { about: context } : {}) }).then(() => true),
       );
       if (sent) setAbout(null);
       return sent ?? false;
@@ -175,7 +177,7 @@ export function Builder() {
             about={about?.label ?? null}
             onClearAbout={() => setAbout(null)}
             onSend={(text) => send(text, about)}
-            onStop={() => void attempt(api.chat.stop.mutate({ id: project.id }))}
+            onStop={() => void attempt(api("chat.stop", { id: project.id }))}
             tools={
               <button
                 type="button"

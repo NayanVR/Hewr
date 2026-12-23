@@ -73,7 +73,7 @@ function Install() {
         disabled={busy}
         onClick={async () => {
           setBusy(true);
-          const setup = await attempt(api.setup.install.mutate());
+          const setup = await attempt(api("setup.install", undefined));
           if (setup) useApp.setState({ setup });
           setBusy(false);
         }}
@@ -104,7 +104,7 @@ function SignIn() {
         <button
           type="button"
           className={`btn ${waiting ? "btn-line" : "btn-main"}`}
-          onClick={async () => setWaiting((await attempt(api.setup.login.mutate())) ?? null)}
+          onClick={async () => setWaiting((await attempt(api("setup.login", undefined))) ?? null)}
         >
           {waiting ? "Start again" : "Sign in to Claude"}
         </button>
@@ -133,7 +133,7 @@ function Git() {
           className={`btn ${asked ? "btn-line" : "btn-main"}`}
           onClick={() => {
             setAsked(true);
-            void attempt(api.setup.installGit.mutate());
+            void attempt(api("setup.installGit", undefined));
           }}
         >
           Install Git
@@ -162,7 +162,7 @@ function KeyForm() {
             setBad(true);
             return;
           }
-          const setup = await attempt(api.setup.setApiKey.mutate({ key }));
+          const setup = await attempt(api("setup.setApiKey", { key: key.trim() }));
           if (setup) useApp.setState({ setup, setupOpen: !isReady(setup) });
         }}
       >
@@ -201,7 +201,7 @@ function RemoveKey() {
       type="button"
       className="btn mt-4 -ml-3"
       onClick={async () => {
-        const setup = await attempt(api.setup.setApiKey.mutate({ key: null }));
+        const setup = await attempt(api("setup.setApiKey", { key: null }));
         if (setup) useApp.setState({ setup });
       }}
     >

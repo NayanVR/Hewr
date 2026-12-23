@@ -1,128 +1,98 @@
-import { on } from "node:events";
-import {
-  apiKey, applyParts, connectCloud, createProject, historyPage, itemRef, planParts, projectId, type ProjectEvent, renameProject,
-  sendMessage, versionRef,
-} from "@hewr/contracts";
-import { initTRPC, TRPCError } from "@trpc/server";
+import { Api, Refused } from "@hewr/contracts";
+import { Effect, Fiber, Stream } from "effect";
 import * as claude from "./claude.ts";
 import { disconnect } from "./cloudflare.ts";
 import { items, projects } from "./db.ts";
 import * as git from "./git.ts";
-import { hub } from "./hub.ts";
+import { listen } from "./hub.ts";
 import * as parts from "./parts.ts";
-import { closePreview, openPreview, previewState, watch } from "./preview.ts";
-import { run } from "./proc.ts";
+import { openPreview, previewState, restartPreview, watch } from "./preview.ts";
+import { exec } from "./proc.ts";
 import * as work from "./projects.ts";
 
-const t = initTRPC.context<{ authorized: boolean }>().create();
-const base = t.procedure.use(({ ctx, next }) => {
-  if (!ctx.authorized) throw new TRPCError({ code: "UNAUTHORIZED" });
-  return next();
-});
+const load = (id: string) =>
+  Effect.suspend(() => {
+    const project = projects.get(id);
+    return project ? Effect.succeed(project) : Effect.fail(new Refused({ message: "This app is no longer in Hewr." }));
+  });
+const loadIdle = (id: string) =>
+  Effect.suspend(() => (work.isRunning(id) ? Effect.fail(new Refused({ message: "Hewr is still working on this app." })) : load(id)));
 
-function load(id: string) {
-  const project = projects.get(id);
-  if (!project) throw new TRPCError({ code: "NOT_FOUND", message: "This app is no longer in Hewr." });
-  return project;
-}
-function loadIdle(id: string) {
-  if (work.isRunning(id)) throw new TRPCError({ code: "CONFLICT", message: "Hewr is still working on this app." });
-  return load(id);
-}
+/**
+ * Work that changes something. When a client goes away, its unfinished requests are interrupted; a window that reloads
+ * must not cut an install, a restore or a change to someone's cloud account in half, so those run on their own.
+ */
+const finish = <A, E>(change: Effect.Effect<A, E>) =>
+  Effect.forkDetach(change, { startImmediately: true }).pipe(Effect.flatMap(Fiber.join));
 
-export const router = t.router({
-  setup: t.router({
-    status: base.query(claude.status),
-    install: base.mutation(async () => {
-      await claude.install();
-      return claude.status();
-    }),
-    login: base.mutation(claude.login),
-    setApiKey: base.input(apiKey).mutation(({ input }) => {
-      claude.setApiKey(input.key);
-      return claude.status();
-    }),
-    /** Opens the system's own installer for git. */
-    installGit: base.mutation(async () => {
-      if (process.platform === "darwin") await run("xcode-select", ["--install"]);
-      else if (process.platform === "win32") await run("cmd", ["/c", "start", "https://git-scm.com/download/win"]);
-      else await run("xdg-open", ["https://git-scm.com/download/linux"]);
-    }),
-  }),
+const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
 
-  projects: t.router({
-    list: base.query(() => projects.list().map(work.toPublic)),
-    create: base.input(createProject).mutation(async ({ input }) => work.toPublic(await work.create(input.prompt))),
-    rename: base.input(renameProject).mutation(({ input }) => {
-      load(input.id);
-      projects.rename(input.id, input.name);
-    }),
-    forget: base.input(projectId).mutation(({ input }) => work.forget(load(input.id))),
-    reveal: base.input(projectId).mutation(async ({ input }) => {
-      const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
-      await run(opener, [load(input.id).path]);
-    }),
-    /** Everything the builder shows: a bounded snapshot, then deltas. Opening it also starts the preview. */
-    events: base.input(projectId).subscription(async function* ({ input, signal }): AsyncGenerator<ProjectEvent> {
-      const project = load(input.id);
-      const stream = on(hub, input.id, signal ? { signal } : {}); // Listen before reading, so nothing falls between.
-      const leave = watch(input.id, () => work.isRunning(input.id));
-      try {
-        if (!work.isRunning(input.id)) void openPreview(project);
-        yield {
-          t: "snapshot",
+export const handlers = Api.toLayer({
+  "setup.status": () => claude.status,
+  "setup.install": () => finish(claude.install.pipe(Effect.andThen(claude.status))),
+  "setup.login": () => finish(claude.login),
+  "setup.setApiKey": ({ key }) => Effect.sync(() => claude.setApiKey(key)).pipe(Effect.andThen(claude.status)),
+  "setup.installGit": () =>
+    finish(
+      process.platform === "darwin"
+        ? exec("xcode-select", ["--install"])
+        : process.platform === "win32"
+          ? exec("cmd", ["/c", "start", "https://git-scm.com/download/win"])
+          : exec("xdg-open", ["https://git-scm.com/download/linux"]),
+    ).pipe(Effect.asVoid),
+
+  "projects.list": () => Effect.sync(() => projects.list().map(work.toPublic)),
+  "projects.create": ({ prompt }) => finish(work.create(prompt)).pipe(Effect.map(work.toPublic), Effect.orDie),
+  "projects.rename": ({ id, name }) => load(id).pipe(Effect.andThen(Effect.sync(() => void projects.rename(id, name)))),
+  "projects.forget": ({ id }) => load(id).pipe(Effect.flatMap((project) => finish(work.forget(project)))),
+  "projects.reveal": ({ id }) => load(id).pipe(Effect.flatMap((project) => finish(exec(opener, [project.path]))), Effect.asVoid),
+  "projects.events": ({ id }) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const project = yield* load(id);
+        const events = yield* listen(id); // Before reading, so nothing falls between.
+        yield* watch(id, () => work.isRunning(id));
+        if (!work.isRunning(id)) yield* Effect.forkDetach(openPreview(project), { startImmediately: true });
+        const snapshot = {
+          t: "snapshot" as const,
           project: work.toPublic(project),
-          ...items.page(input.id),
-          running: work.isRunning(input.id),
-          preview: previewState(input.id),
+          ...items.page(id),
+          running: work.isRunning(id),
+          preview: previewState(id),
         };
-        for await (const [event] of stream) yield event as ProjectEvent;
-      } finally {
-        leave();
-      }
-    }),
-  }),
+        return Stream.concat(Stream.succeed(snapshot), events);
+      }),
+    ),
 
-  chat: t.router({
-    send: base.input(sendMessage).mutation(({ input }) => {
-      void work.send(loadIdle(input.id), input.text, input.about);
-    }),
-    stop: base.input(projectId).mutation(({ input }) => work.stop(input.id)),
-    history: base.input(historyPage).query(({ input }) => items.page(input.id, input.before)),
-    /** Raw output is only sent when someone opens a step. */
-    detail: base.input(itemRef).query(({ input }) => items.detail(input.id, input.itemId)),
-  }),
+  "chat.send": ({ id, text, about }) =>
+    loadIdle(id).pipe(
+      Effect.flatMap((project) => Effect.forkDetach(work.send(project, text, about), { startImmediately: true })),
+      Effect.asVoid,
+    ),
+  "chat.stop": ({ id }) => work.stop(id),
+  "chat.history": ({ id, before }) => Effect.sync(() => items.page(id, before)),
+  "chat.detail": ({ id, itemId }) => Effect.sync(() => items.detail(id, itemId)),
 
-  versions: t.router({
-    list: base.input(projectId).query(({ input }) => git.versions(load(input.id).path)),
-    restore: base.input(versionRef).mutation(({ input }) => work.restore(loadIdle(input.id), input.sha)),
-    /** Undo one change: go back to how things were just before it. */
-    undo: base.input(versionRef).mutation(async ({ input }) => {
-      const project = loadIdle(input.id);
-      await work.restore(project, await git.parentOf(project.path, input.sha));
-    }),
-  }),
+  // A failing git is a bug or a broken computer, not something its message would explain to the user.
+  "versions.list": ({ id }) => load(id).pipe(Effect.flatMap((project) => Effect.orDie(git.versions(project.path)))),
+  "versions.restore": ({ id, sha }) => loadIdle(id).pipe(Effect.flatMap((project) => finish(work.restore(project, sha)))),
+  "versions.undo": ({ id, sha }) =>
+    loadIdle(id).pipe(
+      Effect.flatMap((project) =>
+        finish(Effect.orDie(git.parentOf(project.path, sha)).pipe(Effect.flatMap((parent) => work.restore(project, parent)))),
+      ),
+    ),
 
-  /** What the app uses in the user's own cloud account. Every answer is the whole picture, problems included. */
-  parts: t.router({
-    status: base.input(projectId).query(({ input }) => parts.status(load(input.id))),
-    plan: base.input(planParts).mutation(({ input }) => parts.plan(loadIdle(input.id), input.remove)),
-    approve: base.input(applyParts).mutation(({ input }) => parts.apply(load(input.id), input.planId)),
-    history: base.input(projectId).query(({ input }) => parts.history(load(input.id))),
-    connect: base.input(connectCloud).mutation(({ input }) => parts.connect(load(input.id), input.token)),
-    disconnect: base.input(projectId).mutation(({ input }) => {
-      disconnect();
-      return parts.status(load(input.id));
-    }),
-  }),
+  "parts.status": ({ id }) => load(id).pipe(Effect.flatMap((project) => parts.status(project))),
+  "parts.plan": ({ id, remove }) => loadIdle(id).pipe(Effect.flatMap((project) => finish(parts.plan(project, remove)))),
+  "parts.approve": ({ id, planId }) => load(id).pipe(Effect.flatMap((project) => finish(parts.apply(project, planId)))),
+  "parts.history": ({ id }) => load(id).pipe(Effect.map(parts.history)),
+  "parts.connect": ({ id, token }) => load(id).pipe(Effect.flatMap((project) => finish(parts.connect(project, token)))),
+  "parts.disconnect": ({ id }) =>
+    load(id).pipe(
+      Effect.tap(() => Effect.sync(disconnect)),
+      Effect.flatMap((project) => parts.status(project)),
+    ),
 
-  preview: t.router({
-    restart: base.input(projectId).mutation(async ({ input }) => {
-      const project = load(input.id);
-      closePreview(input.id);
-      await openPreview(project);
-    }),
-  }),
+  "preview.restart": ({ id }) => load(id).pipe(Effect.flatMap((project) => finish(restartPreview(project)))),
 });
-
-export type AppRouter = typeof router;

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { Effect } from "effect";
 import { ACCOUNT, fakeCloudflare } from "./cloudflare.fake.ts";
 
 // The real OpenTofu and the real Cloudflare plugin, against a pretend Cloudflare. The first run downloads about 75 MB.
@@ -23,11 +24,12 @@ const parts = await import("./parts.ts");
 const cloudflare = await import("./cloudflare.ts");
 const { prepareTools } = await import("./tofu.ts");
 const { killAll } = await import("./proc.ts");
+const run = Effect.runPromise;
 const TOKEN = "test-token-0123456789-abcdefghij";
 
 before(async () => {
-  await cloudflare.connect(TOKEN);
-  await prepareTools();
+  await run(cloudflare.connect(TOKEN));
+  await run(prepareTools);
 });
 after(() => {
   fake.close();
@@ -47,16 +49,16 @@ function app(first: Needs) {
     needs,
     mine,
     dir: join(data, "parts", project.id),
-    states: async () => Object.fromEntries((await parts.status(project)).parts.map((p) => [p.id, p.state])),
+    states: async () => Object.fromEntries((await run(parts.status(project))).parts.map((p) => [p.id, p.state])),
     plan: async (remove?: string[]) => {
-      const view = await parts.plan(project, remove);
+      const view = await run(parts.plan(project, remove));
       assert.equal(view.problem, null);
       return view.plan;
     },
     async sync(remove?: string[]) {
       const plan = await this.plan(remove);
       assert.ok(plan, "expected something to change");
-      const view = await parts.apply(project, plan.id);
+      const view = await run(parts.apply(project, plan.id));
       assert.equal(view.problem, null);
       return plan.changes;
     },
@@ -141,7 +143,7 @@ test("a changing app", together, async (t) => {
       await a.sync();
       for (const text of ["{", '{"needs":{"x":{"type":"server"}}}', '{"needs":{"${file(1)}":{"type":"queue"}}}', "{}"]) {
         writeFileSync(join(a.project.path, "hewr.json"), text);
-        const view = await parts.plan(a.project);
+        const view = await run(parts.plan(a.project));
         assert.match(view.problem!.text, /can’t read the list/);
         assert.equal(view.plan, null);
       }
@@ -153,19 +155,19 @@ test("a changing app", together, async (t) => {
       a.needs({});
       const [name] = [...fake.things.database.values()].map((t) => t.name).filter((n) => n.includes(a.project.id.replaceAll("-", "").slice(0, 12)));
       fake.hidden.add(name!);
-      const view = await parts.plan(a.project);
+      const view = await run(parts.plan(a.project));
       assert.match(view.problem!.text, /Hewr stopped/);
       assert.deepEqual(a.mine("database"), ["orders"]);
     }],
     ["only the plan on screen can be applied, once", async () => {
       const a = app({ msgs: "queue" });
       const plan = await a.plan();
-      assert.match((await parts.apply(a.project, randomUUID())).problem!.text, /Things changed/);
-      assert.match((await parts.apply(a.project, plan!.id)).problem!.text, /Things changed/);
+      assert.match((await run(parts.apply(a.project, randomUUID()))).problem!.text, /Things changed/);
+      assert.match((await run(parts.apply(a.project, plan!.id))).problem!.text, /Things changed/);
       assert.deepEqual(a.mine("queues"), []);
     }],
   ];
-  await Promise.all(cases.map(([name, run]) => t.test(name, run)));
+  await Promise.all(cases.map(([name, check]) => t.test(name, check)));
 });
 
 test("a crash right after something is made does not make a second one", async () => {
@@ -176,7 +178,7 @@ test("a crash right after something is made does not make a second one", async (
     if (++made < 2) return new Promise((resolve) => setTimeout(resolve, 2_000)); // Neither answer gets back.
     killAll("SIGKILL");
   };
-  const view = await parts.apply(a.project, plan!.id);
+  const view = await run(parts.apply(a.project, plan!.id));
   fake.onCreated = null;
   assert.match(view.problem!.text, /didn’t finish/);
   assert.deepEqual(Object.values(await a.states()), ["unfinished", "unfinished"]);
@@ -190,21 +192,21 @@ test("problems are explained, with the raw error kept", async () => {
   const a = app({ orders: "database" });
   await a.sync();
   fake.failWith = { status: 401, code: 10000, message: "Authentication error" };
-  const refused = await parts.status(a.project);
+  const refused = await run(parts.status(a.project));
   assert.match(refused.problem!.text, /didn’t accept the key/);
   assert.match(refused.problem!.detail, /Authentication error/);
   assert.equal(refused.parts[0]!.state, "unknown");
-  assert.match((await parts.plan(a.project)).problem!.text, /didn’t accept/);
+  assert.match((await run(parts.plan(a.project))).problem!.text, /didn’t accept/);
   fake.failWith = null;
-  assert.match((await parts.connect(a.project, "short")).problem!.text, /whole key/);
+  assert.match((await run(parts.connect(a.project, "short"))).problem!.text, /whole key/);
   assert.match(JSON.stringify(parts.history(a.project)), /Authentication error/);
 
   // Same key file, other account: must not look like everything was deleted.
   fake.account = "f".repeat(32);
-  await cloudflare.connect(TOKEN);
-  assert.match((await parts.plan(a.project)).problem!.text, /different Cloudflare account/);
+  await run(cloudflare.connect(TOKEN));
+  assert.match((await run(parts.plan(a.project))).problem!.text, /different Cloudflare account/);
   fake.account = ACCOUNT;
-  await cloudflare.connect(TOKEN);
+  await run(cloudflare.connect(TOKEN));
   assert.deepEqual(await a.states(), { "database.orders": "working" });
 });
 
@@ -212,6 +214,6 @@ test("an app with no needs never contacts Cloudflare", async () => {
   const a = app({});
   rmSync(join(a.project.path, "hewr.json"));
   const before = fake.requests.length;
-  assert.deepEqual((await parts.status(a.project)).parts, []);
+  assert.deepEqual((await run(parts.status(a.project))).parts, []);
   assert.equal(fake.requests.length, before);
 });

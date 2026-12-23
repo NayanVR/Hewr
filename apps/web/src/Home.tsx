@@ -22,7 +22,7 @@ export function Home() {
       useApp.setState({ setupOpen: true });
       return false;
     }
-    const project = await attempt(api.projects.create.mutate({ prompt: text }));
+    const project = await attempt(api("projects.create", { prompt: text }));
     if (project) openProject(project);
     return Boolean(project);
   };
@@ -111,7 +111,7 @@ function Row({ project }: { project: Project }) {
           className="btn w-full justify-start"
           onClick={() => {
             close();
-            void attempt(api.projects.reveal.mutate({ id: project.id }));
+            void attempt(api("projects.reveal", { id: project.id }));
           }}
         >
           Show its folder
@@ -121,7 +121,7 @@ function Row({ project }: { project: Project }) {
           className="btn w-full justify-start"
           onClick={async () => {
             close();
-            await attempt(api.projects.forget.mutate({ id: project.id }));
+            await attempt(api("projects.forget", { id: project.id }));
             void refreshProjects();
           }}
         >

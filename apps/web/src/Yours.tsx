@@ -22,7 +22,7 @@ export function Yours() {
           <dt className="font-medium">Your app</dt>
           <dd className="text-muted">
             <span className="selectable block break-all">{project.path}</span>
-            <button type="button" className="btn btn-line mt-2 text-ink" onClick={() => void attempt(api.projects.reveal.mutate({ id: project.id }))}>
+            <button type="button" className="btn btn-line mt-2 text-ink" onClick={() => void attempt(api("projects.reveal", { id: project.id }))}>
               Show the folder
             </button>
           </dd>

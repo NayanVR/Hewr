@@ -33,7 +33,7 @@ export function Preview({ ref, phone }: { ref: Ref<HTMLIFrameElement>; phone: bo
       <div className="m-auto max-w-sm p-6 leading-relaxed">
         <h2 className="mb-1 text-base font-semibold">The preview didn’t start</h2>
         <p className="text-muted">Your app and its files are safe. If this is the first time, check your internet connection.</p>
-        <button type="button" className="btn btn-main mt-4" onClick={() => void attempt(api.preview.restart.mutate({ id }))}>
+        <button type="button" className="btn btn-main mt-4" onClick={() => void attempt(api("preview.restart", { id }))}>
           Try again
         </button>
         {error && (

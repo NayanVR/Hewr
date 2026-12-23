@@ -11,7 +11,7 @@ type Row = Exclude<ChatItem, { kind: "step" }> | { id: number; kind: "steps"; st
 type Send = (text: string, about?: About | null) => Promise<boolean>;
 
 /** Runs of steps read as one line. Untouched rows keep their identity, so they do not re-render. */
-function toRows(items: ChatItem[]): Row[] {
+function toRows(items: readonly ChatItem[]): Row[] {
   const rows: Row[] = [];
   for (const item of items) {
     const last = rows.at(-1);
@@ -134,7 +134,7 @@ const Step = memo(function Step({ step }: { step: Of<"step"> }) {
   const toggle = async () => {
     if (detail !== null) return setDetail(null);
     const id = useApp.getState().current;
-    if (id) setDetail((await attempt(api.chat.detail.query({ id, itemId: step.id }))) || "Nothing more to show.");
+    if (id) setDetail((await attempt(api("chat.detail", { id, itemId: step.id }))) || "Nothing more to show.");
   };
   return (
     <li>
@@ -154,7 +154,7 @@ function Version({ item, latest, running }: { item: Of<"version">; latest: boole
   const id = useApp((s) => s.current!);
   const act = async () => {
     setBusy(true);
-    await attempt((latest ? api.versions.undo : api.versions.restore).mutate({ id, sha: item.sha }));
+    await attempt(api(latest ? "versions.undo" : "versions.restore", { id, sha: item.sha }));
     setBusy(false);
   };
   return (

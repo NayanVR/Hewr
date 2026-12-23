@@ -1,11 +1,10 @@
 import type { PartsProblem } from "@hewr/contracts";
+import { Data } from "effect";
 
 /** An error with something to say to the user, and the raw text for whoever helps them. */
-export class Problem extends Error {
-  readonly detail: string;
-  constructor(text: string, detail = "") {
-    super(text);
-    this.detail = detail;
+export class Problem extends Data.TaggedError("Problem")<{ message: string; detail: string }> {
+  constructor(message: string, detail = "") {
+    super({ message, detail });
   }
 }
 

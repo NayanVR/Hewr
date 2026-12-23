@@ -33,16 +33,19 @@ packages/contracts   Every type and schema that crosses the wire.
 One message, start to finish: `chat.send` → `projects.send` → `claude.runClaude` spawns the CLI → `translate` turns its
 output into plain-language steps → `hub` streams them to the UI → `git.save` stores a version.
 
-The server is moving to [Effect](https://effect.website) 4, one file at a time. `proc.ts` and `preview.ts` are done. Files
-that are not yet moved call the promise versions (`run`, `installPackages`, `openPreview`). Effect's own guide for the
-installed version is `apps/server/node_modules/effect/AGENTS.md`; most examples online are for version 3.
+The server is written with [Effect](https://effect.website) 4, and both sides talk over Effect RPC, defined in
+`packages/contracts`. In the UI only `wire.ts` knows about Effect; React calls `api("chat.send", …)` and gets a promise.
+Effect's own guide for the installed version is `apps/server/node_modules/effect/AGENTS.md`; most examples online are for
+version 3. Import from `effect/Schema` by name in contracts: destructuring `Schema` puts all of it in the UI's bundle.
 
 ## Rules that must hold
 
 - **The subscription is the user's.** We run their installed `claude`, which signs itself in. Never read, store or
   forward its credentials, and never pass on API keys found in the environment.
-- **Loopback and a token.** The server listens on 127.0.0.1 only, and every connection presents a fresh token.
+- **Loopback and a token.** The server listens on 127.0.0.1 only, and every request presents the token, new at each launch.
 - **Claude stays inside the project.** File tools plus three pnpm commands; everything else is refused without asking.
+- **A closed window cancels only questions.** Effect RPC interrupts a request when its client goes away. Whatever changes
+  something goes through `finish` in `router.ts`, so a reload cannot cut an install or a cloud change in half.
 - **Nothing is lost.** Going back adds a version on top. Removing an app from the list keeps its folder.
 - **Claude asks, Hewr acts.** Claude can edit `hewr.json`, the list of what an app needs. Only `parts.ts` turns that into
   changes, only after the user has read what they are and what they cost, and it applies exactly that plan.
@@ -63,7 +66,7 @@ hewr.json  →  parts.ts: compare with what exists  →  OpenTofu: plan  →  ch
 downloaded on first use to `~/.hewr/tools` (about 75 MB, 325 MB unpacked, shared by every app). Each app's record is in
 `~/.hewr/parts/<id>`. Names are fixed per app, so after a crash or a lost record everything is found again by name.
 
-`parts.test.ts` runs the real OpenTofu against `cloudflare.fake.ts`. To try the screen without an account:
+`server.test.ts` runs whole sessions over RPC with the stand-in Claude and Vite from `fake.ts`. `parts.test.ts` runs the real OpenTofu against `cloudflare.fake.ts`. To try the screen without an account:
 
 ```bash
 node apps/server/src/cloudflare.fake.ts
@@ -82,7 +85,7 @@ Packaged app on an Apple silicon Mac, 2026-12-22. Memory is physical footprint; 
 | Idle memory, home screen | 132 MB | 150 MB |
 | Memory with a project open | 334 MB, of which the user's own app is about 170 | none set |
 | Compressed app | 84 MB | about 80 MB |
-| First screen, gzipped | 87 kB | 130 kB, enforced by `pnpm budget` |
+| First screen, gzipped (2026-12-23) | 79 kB | 130 kB, enforced by `pnpm budget` |
 
 A preview nobody is looking at stops after a minute, and at most two run at once.
 
