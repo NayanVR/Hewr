@@ -56,7 +56,7 @@ const until = async (what, expression, seconds = 60) => {
   for (let i = 0; i < seconds * 5; i++, await sleep(200)) if (await js(expression)) return console.log(`✓ ${what} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
   throw new Error(`Gave up waiting for: ${what}`);
 };
-const has = (text) => `document.body.innerText.includes(${JSON.stringify(text)})`;
+const has = (text) => `!!document.body?.innerText.includes(${JSON.stringify(text)})`;
 const button = (name) => `[...document.querySelectorAll("button")].find((b) => (b.ariaLabel ?? b.innerText).trim().startsWith(${JSON.stringify(name)}) && !b.disabled)`;
 
 let failed = null;
@@ -89,7 +89,7 @@ try {
   console.log("✓ the file and the package are in the app");
 } catch (error) {
   failed = error;
-  console.log(`✗ ${error.message}\n--- on screen\n${await js("document.body.innerText").catch(() => "")}\n--- the app said\n${log.slice(-4_000)}`);
+  console.log(`✗ ${error.message}\n--- on screen\n${await js("document.body?.innerText").catch(() => "")}\n--- the app said\n${log.slice(-4_000)}`);
   console.log("--- Codex was told\n", JSON.stringify(openai.requests.at(-1)?.input?.slice(-4), null, 1)?.slice(0, 6_000));
 }
 if (call) writeFileSync(picture, Buffer.from((await call("Page.captureScreenshot")).data, "base64"));
