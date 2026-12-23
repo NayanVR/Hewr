@@ -1,0 +1,7 @@
+node_modules
+out
+dist
+release
+.taste-skill
+.DS_Store
+*.log

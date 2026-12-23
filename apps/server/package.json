@@ -1,0 +1,20 @@
+{
+  "name": "@hewr/server",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/router.ts"
+  },
+  "dependencies": {
+    "@hewr/contracts": "workspace:*",
+    "@trpc/server": "^11.37.2",
+    "effect": "4.2.1",
+    "pnpm": "^10.0.0",
+    "ws": "^8.23.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.0.0"
+  }
+}

@@ -1,0 +1,16 @@
+appId: app.hewr.desktop
+productName: Hewr
+directories: { output: release }
+electronLanguages: [en]
+files: ["out/**", "!node_modules/**"]
+extraResources:
+  - { from: ../server/templates, to: server/templates, filter: ["**/*", "**/.*"] }
+  - { from: ../server/runtime, to: server/runtime }
+  - { from: ../server/node_modules/pnpm, to: server/pnpm }
+mac:
+  category: public.app-category.developer-tools
+  target: dmg
+  # Vite in the user's project loads native modules we did not sign.
+  hardenedRuntime: true
+win: { target: nsis }
+linux: { target: AppImage, category: Development }

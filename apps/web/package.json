@@ -1,0 +1,27 @@
+{
+  "name": "@hewr/web",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "dependencies": {
+    "@fontsource-variable/ibm-plex-sans": "^5.0.0",
+    "@hewr/contracts": "workspace:*",
+    "@trpc/client": "^11.37.2",
+    "lucide-react": "^1.95.0",
+    "markdown-to-jsx": "^9.0.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "virtua": "^0.56.1",
+    "zustand": "^5.1.1"
+  },
+  "devDependencies": {
+    "@hewr/server": "workspace:*",
+    "@tailwindcss/vite": "^4.3.5",
+    "@trpc/server": "^11.37.2",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.4.5"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "hewr",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm --filter @hewr/desktop dev",
+    "dev:web": "node scripts/dev-web.mjs",
+    "build": "pnpm --filter @hewr/desktop build",
+    "start": "pnpm --filter @hewr/desktop start",
+    "package": "pnpm --filter @hewr/desktop package",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test apps/server/src/*.test.ts",
+    "budget": "node scripts/bundle-budget.mjs",
+    "check": "pnpm typecheck && pnpm test && pnpm build && pnpm budget"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^7.1.2"
+  }
+}
