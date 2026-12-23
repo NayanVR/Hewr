@@ -41,8 +41,7 @@ export const freePort = () =>
 // Says hello and writes its message to made.txt, or to x with "file:x". Asked by Hewr to combine two versions it keeps both,
 // unless the app has a file called "stubborn"; asked to repair an app that fails its check it writes fixed.txt.
 // It has never heard of the session "lost". Asked to be "slow", it stays busy until it is stopped, noting what happens to it.
-const CLAUDE = `#!${process.execPath}
-const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
+const CLAUDE = `const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
 if (process.argv[2] === "auth") { console.log('{"loggedIn":true,"subscriptionType":"max"}'); process.exit(); }
 const say = (line) => console.log(JSON.stringify(line));
 const stream = (event) => say({ type: "stream_event", event });
@@ -72,7 +71,38 @@ if (prompt.includes("slow")) {
   }, prompt.includes("steady") ? 700 : 0);
 }
 `;
-export function fakeClaude(dir: string) {
+// Speaks just enough of the app-server protocol. Repeats the message it got, so a test can see what it was told.
+const CODEX = `const { createInterface } = require("node:readline");
+const { writeFileSync } = require("node:fs");
+let cwd;
+if (process.argv[2] === "login") process.exit();
+const say = (line) => console.log(JSON.stringify(line));
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  const answer = (result) => say({ id, result });
+  if (method === "initialize" || method === "config/read") answer({});
+  if (method === "windowsSandbox/readiness") answer({ status: "ready" });
+  if (method === "model/list") answer({ data: [{ id: "gpt-test", displayName: "GPT Test", description: "For tests." }, { id: "old", hidden: true }] });
+  if (params?.cwd) cwd = params.cwd;
+  if (method === "thread/start" || method === "thread/resume") answer({ thread: { id: "t1" }, activePermissionProfile: { id: "hewr" } });
+  if (method === "turn/start") {
+    answer({});
+    const text = params.input[0].text;
+    writeFileSync(cwd + "/made.txt", text);
+    say({ method: "item/started", params: { threadId: "t1", item: { type: "agentMessage", id: "m" } } });
+    say({ method: "item/agentMessage/delta", params: { threadId: "t1", itemId: "m", delta: "Codex got: " + text } });
+    say({ method: "item/completed", params: { threadId: "t1", item: { type: "agentMessage", id: "m" } } });
+    say({ method: "turn/completed", params: { threadId: "t1", turn: { status: "completed" } } });
+  }
+});
+`;
+
+/** On Windows the way npm does it: a .cmd that starts a script. */
+function program(dir: string, name: string, script: string) {
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "claude"), CLAUDE, { mode: 0o755 });
+  if (process.platform !== "win32") return writeFileSync(join(dir, name), `#!${process.execPath}\n${script}`, { mode: 0o755 });
+  writeFileSync(join(dir, `${name}.cjs`), script);
+  writeFileSync(join(dir, `${name}.cmd`), `@ECHO off\r\n"%_prog%"  "%dp0%\\${name}.cjs" %*\r\n`);
 }
+export const fakeClaude = (dir: string) => program(dir, "claude", CLAUDE);
+export const fakeCodex = (dir: string) => program(dir, "codex", CODEX);

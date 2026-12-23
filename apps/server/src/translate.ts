@@ -1,7 +1,7 @@
 import { basename, extname, relative } from "node:path";
 import type { ProblemCode, StepAction } from "@hewr/contracts";
 
-/** What a run looks like to the rest of the server, with nothing Claude-specific in it. */
+/** What a run looks like to the rest of the server, whichever AI tool did it. */
 export type AgentEvent =
   | { t: "session"; id: string }
   | { t: "text-start"; key: string }
@@ -9,7 +9,7 @@ export type AgentEvent =
   | { t: "text-end"; key: string }
   | { t: "step"; key: string; action: StepAction; label: string; detail: string | null }
   | { t: "step-end"; key: string; ok: boolean; output: string }
-  | { t: "end"; problem: { code: ProblemCode; text: string; resetsAt?: number | undefined } | null };
+  | { t: "end"; problem: { code: ProblemCode; text: string; resetsAt?: number | undefined; /** The tool no longer knows this conversation. */ lost?: true } | null };
 
 const NAMES: Record<string, string> = {
   "App.tsx": "main screen",
@@ -18,6 +18,7 @@ const NAMES: Record<string, string> = {
   "index.html": "page title",
   "package.json": "app settings",
   "CLAUDE.md": "project notes",
+  "AGENTS.md": "project notes",
 };
 
 /** `src/components/OrderList.tsx` reads as "order list": the user never sees a path. */
@@ -128,6 +129,7 @@ export function createTranslator(cwd: string) {
   function problemOf(result: Json): Extract<AgentEvent, { t: "end" }>["problem"] {
     if (!result.is_error && result.subtype === "success") return null;
     const text = String(result.result ?? result.errors?.[0] ?? "");
+    if (text.includes("No conversation found")) return { code: "failed", text, lost: true };
     if (signedOut || /\/login|authentication|invalid api key/i.test(text)) return { code: "signed-out", text };
     if (limited || /limit reached|usage limit|hit your limit/i.test(text)) return { code: "limit", text, resetsAt };
     return { code: "failed", text };

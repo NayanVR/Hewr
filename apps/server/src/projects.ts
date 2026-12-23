@@ -82,7 +82,7 @@ export const undo = Effect.fnUntraced(function* (project: ProjectRow, chat: Chat
   const label = yield* git.labelOf(project.path, sha);
   const saved = yield* git.revert(project.path, sha, `Undid: ${label}`).pipe(copies.appLock(project.id).withPermit);
   if (!saved) {
-    return yield* new Refused({ message: "Later changes build on this one, so it can’t be undone by itself. Ask Claude to take it out, or go back in Versions." });
+    return yield* new Refused({ message: "Later changes build on this one, so it can’t be undone by itself. Ask in the chat to have it taken out, or go back in Versions." });
   }
   post(chat.id, { kind: "restored", label, undid: sha });
   yield* work.refresh(project);

@@ -4,7 +4,7 @@ import { PartKind } from "@hewr/contracts";
 import { Effect, Schema } from "effect";
 import { Problem } from "./problem.ts";
 
-/** What an app needs outside this computer: `hewr.json`, the one file with which Claude can ask for something. */
+/** What an app needs outside this computer: `hewr.json`, the one file with which the AI can ask for something. */
 
 // Also keeps `${…}` out of OpenTofu's files, where it would be run as an expression.
 export const KEY = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/;

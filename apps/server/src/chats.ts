@@ -1,25 +1,25 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join as joinPath } from "node:path";
-import type { About, Chat, ChatItem, Project } from "@hewr/contracts";
+import { type About, type Chat, type ChatItem, type Project, type Provider } from "@hewr/contracts";
 import { Cause, Deferred, Effect, Semaphore, Stream } from "effect";
-import { runClaude } from "./claude.ts";
 import * as copies from "./copies.ts";
-import { chats, type ChatRow, items, type ProjectRow, projects, settings } from "./db.ts";
+import { chats, type ChatRow, items, type ProjectRow, projects, sessions, settings } from "./db.ts";
 import * as git from "./git.ts";
 import { emit, post, update } from "./hub.ts";
 import { nameFrom } from "./name.ts";
 import { closePreview, openPreview, previewFailed, previewInstalling, restartPreview, watched } from "./preview.ts";
+import * as providers from "./providers.ts";
 import type { AgentEvent } from "./translate.ts";
 
-/** `stop`: the user asked to stop. `ended`: the chat is free again. `atWork`: its copy is Claude's now. */
+/** `stop`: the user asked to stop. `ended`: the chat is free again. `atWork`: its copy is the AI's now. */
 type Work = { stop: Deferred.Deferred<void>; ended: Deferred.Deferred<void>; atWork: boolean };
 /** Chats with work in progress. One message at a time in each; any number of chats at once. */
 const busy = new Map<string, Work>();
 export const isRunning = (chat: string) => busy.has(chat);
 
 export const toPublic = ({ port: _port, ...project }: ProjectRow): Project => project;
-const toPublicChat = ({ project: _project, session: _session, base: _base, ...chat }: ChatRow): Chat => ({ ...chat, running: isRunning(chat.id) });
+const toPublicChat = ({ project: _project, base: _base, ...chat }: ChatRow): Chat => ({ ...chat, running: isRunning(chat.id) });
 export const chatsOf = (project: string) => chats.of(project).map(toPublicChat);
 
 /** Every window that shows the app hears about it and its chats. */
@@ -94,7 +94,7 @@ export const refresh = (project: ProjectRow) =>
 
 /* ---------- a message ---------- */
 
-/** What the person always wants Claude to know: for every app first, then for this one. */
+/** What the person always wants the AI to know: for every app first, then for this one. */
 const wishesFor = (project: ProjectRow) =>
   [
     ["What this person wants you to know in every app they make:", settings.get().instructions],
@@ -103,7 +103,7 @@ const wishesFor = (project: ProjectRow) =>
     .flatMap(([intro, wish]) => (wish ? [`${intro}\n${wish}`] : []))
     .join("\n\n");
 
-type AgentProblem = NonNullable<Extract<AgentEvent, { t: "end" }>["problem"]>;
+type AgentProblem = NonNullable<Extract<AgentEvent, { t: "end" }>["problem"]> & { provider?: Provider };
 const STOPPED: AgentProblem = { code: "stopped", text: "" };
 
 /** A new chat. One that nobody has written in yet is as good as new. */
@@ -121,7 +121,7 @@ export const send = (project: ProjectRow, chat: ChatRow, text: string, about?: A
   working(project, chat, (held) =>
     Effect.gen(function* () {
       const { id } = chat;
-      post(id, { kind: "user", text, ...(about ? { about: about.label } : {}) });
+      const { id: asked } = post(id, { kind: "user", text, ...(about ? { about: about.label } : {}) });
       // Working in a chat that was put away brings it back.
       chats.update(id, { title: chat.title || nameFrom(text), archived: false, updatedAt: Date.now() });
       projects.touch(project.id, text);
@@ -135,7 +135,7 @@ export const send = (project: ProjectRow, chat: ChatRow, text: string, about?: A
       const news = chat.unjoined ? null : yield* newsFor(chat, project.path, base);
       chats.update(id, { unjoined: true, ...(chat.unjoined ? {} : { base }) });
       const prompt = [news, about?.context, text].filter(Boolean).join("\n\n");
-      const problem = yield* converse(project, chat, cwd, held, prompt);
+      const problem = yield* converse(project, chat, cwd, held, prompt, asked);
       if (!problem) return yield* join(project, chat, cwd, held, text);
       if (!(yield* git.hasWork(cwd, base))) chats.update(id, { unjoined: false });
       return problem;
@@ -159,7 +159,11 @@ const working = <E>(project: ProjectRow, chat: ChatRow, work: (held: Work) => Ef
         const error = Cause.squash(cause);
         return Effect.succeed<AgentProblem>({ code: "failed", text: error instanceof Error ? error.message : String(error) });
       }),
-      Effect.map((problem) => problem && post(chat.id, { kind: "problem", ...problem })),
+      Effect.map((problem) => {
+        if (!problem) return;
+        const { lost: _, ...shown } = problem;
+        post(chat.id, { kind: "problem", ...shown });
+      }),
     ),
   ).pipe(Effect.andThen(refresh(project)));
 
@@ -173,9 +177,9 @@ export const discard = (project: ProjectRow, chat: ChatRow) =>
     yield* refresh(project);
   });
 
-/** What happened to the app since Claude last worked in this chat: other chats, going back, or the user's own edits. */
+/** What happened to the app since the AI last worked in this chat: other chats, going back, or the user's own edits. */
 const newsFor = Effect.fnUntraced(function* (chat: ChatRow, path: string, now: string) {
-  if (!chat.session || chat.base === now) return null;
+  if (!sessions.of(chat.id).length || chat.base === now) return null;
   const changes = chat.base ? yield* git.labelsSince(path, chat.base).pipe(Effect.orElseSucceed(() => "")) : "";
   return `(The app has changed since your last message in this chat, outside of it. Files may differ from what you remember; read them again before editing.${changes && ` Newest first:\n${changes}`})`;
 });
@@ -236,7 +240,7 @@ const join = (project: ProjectRow, chat: ChatRow, cwd: string, held: Work, label
     queueOf(project.id).withPermit,
   );
 
-/** Both the app and this chat changed. Claude settles what git could not, and what only shows up when they are together. */
+/** Both the app and this chat changed. The AI settles what git could not, and what only shows up when they are together. */
 const combine = Effect.fnUntraced(function* (project: ProjectRow, chat: ChatRow, cwd: string, held: Work, conflicts: string[]) {
   // Nobody can combine a lockfile by hand. The package manager writes a new one from package.json.
   if (conflicts.includes(git.LOCKFILE)) yield* git.takeApps(cwd, git.LOCKFILE);
@@ -258,39 +262,52 @@ const combine = Effect.fnUntraced(function* (project: ProjectRow, chat: ChatRow,
   }
 });
 
-/* ---------- Claude ---------- */
+/* ---------- the AI ---------- */
 
-/** Talks to Claude until it is done or the user stops it. Gives back what went wrong, or null. */
-const converse = (project: ProjectRow, chat: ChatRow, cwd: string, held: Work, prompt: string) =>
+/** Talks to the AI until it is done or the user stops it. Gives back what went wrong, or null. `asked`: the message this answers. */
+const converse = (project: ProjectRow, chat: ChatRow, cwd: string, held: Work, prompt: string, asked = Number.MAX_SAFE_INTEGER) =>
   Effect.gen(function* () {
-    const problem = yield* speak(project, chat, cwd, chat.session, prompt);
-    if (!chat.session || !problem?.text.includes("No conversation found")) return problem;
-    // Claude clears out old conversations, and kept the ones from before Hewr had many chats somewhere else.
-    return yield* speak(project, chat, cwd, null, [recap(chat.id), prompt].filter(Boolean).join("\n\n"));
+    const known = sessions.of(chat.id);
+    const choice = yield* providers.choose(chat.model ?? project.model ?? settings.get().model, known[0]?.provider);
+    const speakWith = (session: string | null, seen: number) =>
+      speak(project, chat, cwd, choice, session, [recap(chat.id, session, seen, asked), prompt].filter(Boolean).join("\n\n"));
+    const mine = known.find(({ provider }) => provider === choice.provider);
+    const problem = yield* speakWith(mine?.session ?? null, mine?.seen ?? 0);
+    // They clear out old conversations. Then it starts again, from what was said.
+    return problem?.lost ? yield* speakWith(null, 0) : problem;
   }).pipe(
-    // Whichever is first ends the other, and only then does this go on: files are not saved while Claude still writes.
+    // Whichever is first ends the other, and only then does this go on: files are not saved while the AI still writes.
     Effect.raceFirst(Deferred.await(held.stop).pipe(Effect.as(STOPPED))),
   );
 
-function recap(chat: string) {
-  const said = items.page(chat).items.flatMap((item) => (item.kind === "user" ? [`Them: ${item.text}`] : item.kind === "text" && item.text ? [`You: ${item.text}`] : []));
-  const before = said.slice(0, -1).join("\n"); // The last one is what is being asked now.
-  return before && `(You no longer have your memory of this chat. The app is as you left it. This is the end of what was said:\n${before.slice(-8_000)})`;
+/** About 6,000 tokens. The AI can read the app itself, so this only has to say what people wanted and what they were told. */
+const RECAP = 24_000;
+/** What an AI tool missed of a chat: all of it when it is new here, or what was said with another one since. */
+function recap(chat: string, session: string | null, seen: number, asked: number) {
+  const [first = "", ...rest] = items.said(chat, seen, asked).map(({ kind, text }) => `${kind === "user" ? "Them" : "You"}: ${text}`);
+  if (!first) return null;
+  const all = [first, ...rest].join("\n");
+  // How it began says what the app is for; the end is what they are talking about now.
+  const text = all.length <= RECAP ? all : `${first.slice(0, 4_000)}\n[…]\n${all.slice(4_000 - RECAP)}`;
+  return session
+    ? `(This chat went on without you. Files may differ from what you remember; read them again before editing. This is what was said meanwhile:\n${text})`
+    : `(You have no memory of this chat. The app is as it was left. This is what was said, as if by you:\n${text})`;
 }
 
 /** Runs the agent and keeps the chat up to date. Gives back what went wrong, or null. */
-const speak = Effect.fnUntraced(function* (project: ProjectRow, chat: ChatRow, cwd: string, session: string | null, prompt: string) {
-  const { id } = chat;
+const speak = Effect.fnUntraced(function* (project: ProjectRow, { id }: ChatRow, cwd: string, { provider, model }: providers.Choice, session: string | null, prompt: string) {
   type TextItem = Extract<ChatItem, { kind: "text" }>;
   type StepItem = Extract<ChatItem, { kind: "step" }>;
   const texts = new Map<string, TextItem>();
   const steps = new Map<string, { item: StepItem; detail: string }>();
-  let problem: AgentProblem | null = null;
+  let problem = null as AgentProblem | null; // Set in a callback, which the types cannot see.
+  let remembered = session;
 
   const handle = (event: AgentEvent, deltas: Map<number, string>) => {
     switch (event.t) {
       case "session":
-        chats.update(id, { session: event.id });
+        remembered = event.id;
+        sessions.set(id, provider, event.id);
         break;
       case "text-start":
         texts.set(event.key, post(id, { kind: "text", text: "" }) as TextItem);
@@ -332,13 +349,7 @@ const speak = Effect.fnUntraced(function* (project: ProjectRow, chat: ChatRow, c
     }
   };
 
-  yield* runClaude({
-    cwd,
-    session,
-    prompt,
-    model: chat.model ?? project.model ?? settings.get().model,
-    wishes: wishesFor(project),
-  }).pipe(
+  yield* providers.run(provider, { cwd, session, prompt, model, wishes: wishesFor(project) }).pipe(
     // Tokens arrive far faster than anyone can see. One batch per tick keeps the socket and the UI quiet.
     Stream.groupedWithin(1_000, "40 millis"),
     Stream.runForEach((events) =>
@@ -353,12 +364,14 @@ const speak = Effect.fnUntraced(function* (project: ProjectRow, chat: ChatRow, c
     Effect.ensuring(
       // Whatever was still open when the run ended is saved as it stands.
       Effect.sync(() => {
+        const lost = problem?.lost;
         for (const item of texts.values()) update(id, item);
         for (const { item } of steps.values()) update(id, { ...item, state: "stopped" });
+        if (remembered && !lost) sessions.set(id, provider, remembered);
       }),
     ),
   );
-  return problem as AgentProblem | null;
+  return problem && { ...(problem as AgentProblem), provider };
 });
 
 export const stop = (chat: string) =>

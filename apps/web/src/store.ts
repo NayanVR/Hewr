@@ -57,7 +57,7 @@ export const hasNews = (project: ListedProject) => project.chats.some((c) => !c.
 const HUES = [20, 300, 255, 345, 50, 275];
 export const hueOf = (order: number) => HUES[order % HUES.length] ?? HUES[0]!;
 
-export const isReady = (setup: SetupStatus | null) => setup?.claude === "ready" && setup.git;
+export const isReady = (setup: SetupStatus | null) => setup !== null && setup.git && setup.providers.some(({ state }) => state === "ready");
 
 /** Newest at the end, so changes are nearly always at the last position. */
 function upsert(items: readonly ChatItem[], item: ChatItem): readonly ChatItem[] {

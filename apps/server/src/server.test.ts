@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { TOKEN_HEADER } from "@hewr/contracts";
 import { Cause, Effect, Exit, Fiber, Stream } from "effect";
-import { chats, childEnv, connect, follow, git, home, newProject, projects, readIn, run, server, stored, TOKEN } from "./harness.ts";
+import { chats, childEnv, connect, follow, git, home, newProject, projects, readIn, run, sessions, server, stored, TOKEN } from "./harness.ts";
 
 test("undo restores files, and can itself be undone", async () => {
   const cwd = mkdtempSync(join(home, "repo-"));
@@ -98,7 +98,7 @@ test("a message becomes text, a saved version, and a free project", async () => 
   assert.deepEqual(seen.texts(), ["Making it now"]);
   assert.equal(readFileSync(join(path, "made.txt"), "utf8"), "an app");
   assert.equal((await run(window.api["versions.list"]({ id })))[0]!.label, "an app");
-  assert.equal(chats.get(chat)!.session, "s1");
+  assert.equal(sessions.of(chat)[0]!.session, "s1");
   assert.equal(chats.get(chat)!.title, "App");
   // What was sent bit by bit is also what was stored.
   const stored = await run(window.api["chat.history"]({ chat, before: Number.MAX_SAFE_INTEGER }));
@@ -194,7 +194,7 @@ test("apps from an older Hewr keep everything", () => {
   const [chat, ...none] = chats.of("old");
   assert.equal(none.length, 0);
   assert.match(chat!.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/);
-  assert.deepEqual([chat!.title, chat!.session, chat!.unjoined, chat!.updatedAt], ["the first wish", "s0", false, 5]);
+  assert.deepEqual([chat!.title, sessions.of(chat!.id)[0]!.session, chat!.unjoined, chat!.updatedAt], ["the first wish", "s0", false, 5]);
   assert.deepEqual(stored.page(chat!.id).items, [
     { id: 7, kind: "user", text: "the first wish" },
     { id: 9, kind: "step", action: "run", label: "Checking", state: "stopped" },
@@ -220,9 +220,9 @@ test("settings reach Claude, and an app's own come first", async () => {
   assert.equal(plain.model, null);
   assert.doesNotMatch(plain.prompt, /this person wants/);
 
-  await run(window.api["settings.update"]({ instructions: "Write in Gujarati", model: "haiku" }));
+  await run(window.api["settings.update"]({ instructions: "Write in Gujarati", model: "claude:haiku" }));
   assert.equal((await argsFor("two")).model, "haiku");
-  await run(window.api["projects.update"]({ id, instructions: "Prices in rupees", model: "opus" }));
+  await run(window.api["projects.update"]({ id, instructions: "Prices in rupees", model: "claude:opus" }));
   await run(window.api["projects.update"]({ id, name: "Tiffin", archived: true })); // Leaves the rest alone.
   const both = await argsFor("three");
   assert.equal(both.model, "opus");

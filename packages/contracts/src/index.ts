@@ -7,10 +7,14 @@ import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc";
 
 /** Everything that crosses the wire between the server and any client (desktop now, phone later). */
 
-/** The Claude models people can choose between. Null anywhere means "not chosen here". */
-export const Model = Literals(["opus", "sonnet", "haiku"]);
+/** The AI tools that can build. Each is the person's own, on their own plan. */
+export const Provider = Literals(["claude", "codex"]);
+export type Provider = typeof Provider.Type;
+export const PROVIDERS = { claude: { name: "Claude", plan: "Claude" }, codex: { name: "Codex", plan: "ChatGPT" } } as const;
+/** `provider:model`. Which models there are comes from the tools themselves. Null anywhere means "not chosen here". */
+export const Model = String.check(isPattern(/^(claude|codex):[\w.-]{1,80}$/));
 export type Model = typeof Model.Type;
-/** How Claude should work: `instructions` go along with every message. Set for all apps, and again for each app. */
+/** How the AI should work: `instructions` go along with every message. Set for all apps, and again for each app. */
 const guidance = { instructions: String, model: NullOr(Model) };
 export const Settings = Struct(guidance);
 export type Settings = typeof Settings.Type;
@@ -41,7 +45,7 @@ export const Chat = Struct({
   /** It finished while nobody was looking. */
   unread: Boolean,
   running: Boolean,
-  /** It holds changes that are not in the app: Claude is at work on them, or was cut off. */
+  /** It holds changes that are not in the app: the AI is at work on them, or was cut off. */
   unjoined: Boolean,
   updatedAt: Finite,
 });
@@ -50,13 +54,17 @@ export type Chat = typeof Chat.Type;
 export const ListedProject = Struct({ ...Project.fields, order: Finite, chats: Array(Chat) });
 export type ListedProject = typeof ListedProject.Type;
 
-export const SetupStatus = Struct({
-  claude: Literals(["missing", "signed-out", "ready"]),
-  /** How Claude is being paid for: the user's plan, or their own API key. */
+export const ProviderStatus = Struct({
+  id: Provider,
+  /** unguarded: Windows still has to be allowed to fence it in, so that it cannot leave the app's folder. */
+  state: Literals(["missing", "signed-out", "unguarded", "ready"]),
+  /** How it is being paid for: the user's plan, or their own API key. */
   via: NullOr(Literals(["subscription", "api-key"])),
   plan: NullOr(String),
-  git: Boolean,
+  models: Array(Struct({ id: Model, label: String, about: String })),
 });
+export type ProviderStatus = typeof ProviderStatus.Type;
+export const SetupStatus = Struct({ providers: Array(ProviderStatus), git: Boolean });
 export type SetupStatus = typeof SetupStatus.Type;
 
 const StepState = Literals(["running", "done", "failed", "stopped"]);
@@ -74,7 +82,7 @@ export const ChatItem = Union([
   Struct({ id: Finite, kind: Literal("version"), sha: String, files: Finite }),
   /** The app went back: to a whole earlier version, or, with `undid`, to how it was without that one change. */
   Struct({ id: Finite, kind: Literal("restored"), label: String, undid: optional(String) }),
-  Struct({ id: Finite, kind: Literal("problem"), code: ProblemCode, text: String, resetsAt: optional(Finite) }),
+  Struct({ id: Finite, kind: Literal("problem"), code: ProblemCode, text: String, resetsAt: optional(Finite), provider: optional(Provider) }),
 ]);
 export type ChatItem = typeof ChatItem.Type;
 
@@ -133,6 +141,8 @@ export const SiteView = Struct({
 export type SiteView = typeof SiteView.Type;
 export const PartsView = Struct({
   account: NullOr(String),
+  /** Whether this copy of Hewr may connect by signing in. If not, a key works. */
+  canSignIn: Boolean,
   /** False until the first check has downloaded what it needs. */
   toolsReady: Boolean,
   parts: Array(Part),
@@ -171,8 +181,10 @@ const version = { ...chat, sha: String.check(isPattern(/^[0-9a-f]{40}$/)) };
 
 export class Api extends RpcGroup.make(
   Rpc.make("setup.status", { success: SetupStatus, error: Refused }),
-  Rpc.make("setup.install", { success: SetupStatus, error: Refused }),
-  Rpc.make("setup.login", { success: Struct({ url: NullOr(String) }), error: Refused }),
+  Rpc.make("setup.install", { payload: { provider: Provider }, success: SetupStatus, error: Refused }),
+  /** Windows asks the user for permission. */
+  Rpc.make("setup.guard", { payload: { provider: Provider }, success: SetupStatus, error: Refused }),
+  Rpc.make("setup.login", { payload: { provider: Provider }, success: Struct({ url: NullOr(String) }), error: Refused }),
   Rpc.make("setup.setApiKey", { payload: { key: NullOr(text(300).check(isStartingWith("sk-ant-"))) }, success: SetupStatus, error: Refused }),
   /** Opens the system's own installer for git. */
   Rpc.make("setup.installGit", { error: Refused }),

@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Chat, ChatItem, Project, Settings } from "@hewr/contracts";
+import type { Chat, ChatItem, Project, Provider, Settings } from "@hewr/contracts";
 import { dataDir, prepareDirs } from "./env.ts";
 
 prepareDirs();
@@ -64,6 +64,19 @@ const MIGRATIONS = [
    CREATE INDEX items_by_chat ON items(chat, id);
    ALTER TABLE projects DROP COLUMN session;
    ALTER TABLE projects DROP COLUMN note;`,
+  // There used to be only Claude. Every AI tool remembers a chat in its own way.
+  `CREATE TABLE sessions (
+     chat TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+     provider TEXT NOT NULL,
+     session TEXT NOT NULL,
+     seen INTEGER NOT NULL,
+     PRIMARY KEY (chat, provider)
+   ) WITHOUT ROWID;
+   INSERT INTO sessions SELECT id, 'claude', session, coalesce((SELECT max(id) FROM items WHERE chat = chats.id), 0) FROM chats WHERE session IS NOT NULL;
+   ALTER TABLE chats DROP COLUMN session;
+   UPDATE chats SET model = 'claude:' || model;
+   UPDATE projects SET model = 'claude:' || model;
+   UPDATE settings SET model = 'claude:' || model;`,
 ];
 const { user_version: applied } = db.prepare("PRAGMA user_version").get() as { user_version: number };
 for (const [index, sql] of MIGRATIONS.entries()) {
@@ -74,10 +87,10 @@ for (const [index, sql] of MIGRATIONS.entries()) {
 db.exec("UPDATE items SET json = json_set(json, '$.state', 'stopped') WHERE json_extract(json, '$.state') = 'running'");
 
 export type ProjectRow = Project & { port: number };
-/** `session`: Claude's memory of the chat. `base`: the version of the app this chat last saw. */
-export type ChatRow = Omit<Chat, "running"> & { project: string; session: string | null; base: string | null };
+/** `base`: the version of the app this chat last saw. */
+export type ChatRow = Omit<Chat, "running"> & { project: string; base: string | null };
 
-const chatColumns = `id, project, title, session, base, model, pinned, archived, unread, unjoined, updated_at AS updatedAt`;
+const chatColumns = `id, project, title, base, model, pinned, archived, unread, unjoined, updated_at AS updatedAt`;
 const columns = `id, name, path, port, last_request AS lastRequest, updated_at AS updatedAt, instructions, model, pinned, archived`;
 const q = {
   list: db.prepare(`SELECT ${columns} FROM projects ORDER BY pinned DESC, updated_at DESC`),
@@ -96,7 +109,14 @@ const q = {
   chat: db.prepare(`SELECT ${chatColumns} FROM chats WHERE id = ?`),
   addChat: db.prepare(`INSERT INTO chats (id, project, title, updated_at) VALUES (?, ?, ?, ?)`),
   setChat: db.prepare(
-    `UPDATE chats SET title = ?, session = ?, base = ?, model = ?, pinned = ?, archived = ?, unread = ?, unjoined = ?, updated_at = ? WHERE id = ?`,
+    `UPDATE chats SET title = ?, base = ?, model = ?, pinned = ?, archived = ?, unread = ?, unjoined = ?, updated_at = ? WHERE id = ?`,
+  ),
+  sessions: db.prepare(`SELECT provider, session, seen FROM sessions WHERE chat = ? ORDER BY seen DESC`),
+  setSession: db.prepare(`INSERT INTO sessions (chat, provider, session, seen) VALUES (?1, ?2, ?3, coalesce((SELECT max(id) FROM items WHERE chat = ?1), 0))
+    ON CONFLICT DO UPDATE SET session = excluded.session, seen = excluded.seen`),
+  said: db.prepare(
+    `SELECT json_extract(json, '$.kind') AS kind, json_extract(json, '$.text') AS text FROM items
+     WHERE chat = ? AND id > ? AND id < ? AND json_extract(json, '$.kind') IN ('user', 'text') AND json_extract(json, '$.text') <> '' ORDER BY id`,
   ),
   lastAsked: db.prepare(
     `SELECT json_extract(json, '$.text') AS text FROM items WHERE chat = ? AND json_extract(json, '$.kind') = 'user' ORDER BY id DESC LIMIT 1`,
@@ -145,9 +165,18 @@ export const chats = {
     const row = chats.get(id);
     if (!row) return;
     const c: ChatRow = { ...row, ...given(patch) };
-    q.setChat.run(c.title, c.session, c.base, c.model, Number(c.pinned), Number(c.archived), Number(c.unread), Number(c.unjoined), c.updatedAt, id);
+    q.setChat.run(c.title, c.base, c.model, Number(c.pinned), Number(c.archived), Number(c.unread), Number(c.unjoined), c.updatedAt, id);
   },
   lastAsked: (id: string) => (q.lastAsked.get(id) as { text: string } | undefined)?.text ?? "Changes",
+};
+
+/** What an AI tool remembers of a chat: its own name for the conversation, and the last thing in the chat it knows of. */
+export type Session = { provider: Provider; session: string; seen: number };
+export const sessions = {
+  /** The one that worked last comes first. */
+  of: (chat: string) => q.sessions.all(chat) as Session[],
+  /** It knows everything in the chat up to now. */
+  set: (chat: string, provider: Provider, session: string) => q.setSession.run(chat, provider, session),
 };
 
 export const settings = {
@@ -176,6 +205,8 @@ export const items = {
     const page = rows.slice(0, PAGE).reverse();
     return { items: page.map((r) => ({ ...JSON.parse(r.json), id: r.id })), more: rows.length > PAGE };
   },
+  /** What was said after one moment and before another. */
+  said: (chat: string, after: number, before: number) => q.said.all(chat, after, before) as { kind: "user" | "text"; text: string }[],
   detail: (chat: string, id: number) =>
     (q.detail.get(chat, id) as { detail: string | null } | undefined)?.detail ?? null,
 };

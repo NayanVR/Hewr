@@ -67,7 +67,7 @@ export const view = Effect.fnUntraced(function* (project: Target, online: Online
 
 /* ---------- getting a version ready ---------- */
 
-const UNREADY = "Your app couldn’t be made ready to go online. Ask Claude in the chat to fix it, then try again.";
+const UNREADY = "Your app couldn’t be made ready to go online. Ask in the chat to have it fixed, then try again.";
 
 export type Ready = {
   sha: string;
@@ -113,7 +113,7 @@ export const prepare = Effect.fnUntraced(function* (project: Target, connection:
       const name = nameOf(id, needs);
       if (rewritten) {
         return yield* new Problem(
-          `How ${name} is organised was rewritten after it went online, so Hewr won’t touch it. Ask Claude to put the earlier steps back as they were and add a new one instead.`,
+          `How ${name} is organised was rewritten after it went online, so Hewr won’t touch it. Ask in the chat to put the earlier steps back as they were and add a new one instead.`,
           `${rewritten} in server/migrations/${keyOf(id)}`,
         );
       }
@@ -124,7 +124,7 @@ export const prepare = Effect.fnUntraced(function* (project: Target, connection:
         id: `steps.${id}`,
         title: danger ? `Change what is saved in ${name}` : `Get ${name} ready`,
         effect: danger
-          ? "This may change or remove information people have already saved, and Hewr can’t undo that. Ask Claude what it does before you go on."
+          ? "This may change or remove information people have already saved, and Hewr can’t undo that. Ask in the chat what it does before you go on."
           : "Makes room for what your app saves. Everything already in it stays.",
         cost: "No change in cost.",
         danger,
@@ -187,7 +187,7 @@ const filesIn = Effect.fnUntraced(function* (root: string) {
       };
     });
   const big = files.find(({ size }) => size > MOST);
-  if (big) return yield* new Problem("One of the files in your app is bigger than 25 MB, which is the most Cloudflare takes. Ask Claude to make it smaller.", big.path);
+  if (big) return yield* new Problem("One of the files in your app is bigger than 25 MB, which is the most Cloudflare takes. Ask in the chat to have it made smaller.", big.path);
   return files;
 });
 
@@ -214,7 +214,7 @@ export const release = Effect.fnUntraced(function* (project: Target, connection:
     for (const step of pending) {
       yield* cloudflare
         .query(connection, cloudId, stepSql(step))
-        .pipe(Effect.mapError(({ detail }) => new Problem("Your app’s information couldn’t be made ready, so your app online stays as it was. Ask Claude in the chat to fix it.", `${keyOf(id)}/${step.name}: ${detail}`)));
+        .pipe(Effect.mapError(({ detail }) => new Problem("Your app’s information couldn’t be made ready, so your app online stays as it was. Ask in the chat to have it fixed.", `${keyOf(id)}/${step.name}: ${detail}`)));
     }
   }
 
