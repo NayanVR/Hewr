@@ -160,10 +160,11 @@ HEWR_CLOUDFLARE_URL=http://127.0.0.1:4799 pnpm dev:web    # signing in, or any 2
 
 ## Windows
 
-`.github/workflows/windows.yml` runs the tests on Windows, builds the installer and installs it. The installer is kept with each run, under `hewr-windows`. It isn't
-signed, so Windows warns first: More info, then Run anyway. 
-`scripts/smoke.mjs` opens the finished app and builds something in it, with the real Codex and the pretend OpenAI. It is run by
-hand, for example after `pnpm package`:
+`.github/workflows/windows.yml` runs the tests on Windows, builds the installer and installs it. The installer is kept with
+each run, under `hewr-windows`. It isn't signed, so Windows warns first: More info, then Run anyway.
+
+`scripts/smoke.mjs` opens the finished app and builds something in it, with the real Codex and the pretend OpenAI. It is run
+by hand, for example after `pnpm package`:
 
 ```bash
 node scripts/smoke.mjs apps/desktop/release/mac-arm64/Hewr.app/Contents/MacOS/Hewr
