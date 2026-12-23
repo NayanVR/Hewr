@@ -1,6 +1,6 @@
 # Hewr
 
-A desktop app where people who don't code describe an app, and Claude builds it on their own Claude plan. They keep the
+A desktop app where people who don't code describe an app, and Claude or Codex builds it on their own plan. They keep the
 code, the data and the hosting.
 
 ## Top priority: user experience and performance
@@ -43,7 +43,8 @@ pnpm check                                      # types, tests, build, bundle bu
 
 ## Never
 
-- Read, store or forward Claude's sign-in, or add a "Login with Claude" button. We only run the `claude` the user installed.
+- Read, store or forward Claude's or Codex's sign-in, or add a "Login with Claude" button. We only run the `claude` or `codex`
+  the user installed.
 - Test against `~/Hewr` or `~/.hewr`: those are real apps and chats. Set `HEWR_PROJECTS_DIR` and `HEWR_DATA_DIR` to a
   temporary folder, and use the stand-ins in `fake.ts` and `cloudflare.fake.ts`, which cost nothing.
 - Go back to one chat, or one lock, per app. Chats work side by side and join the app by themselves.

@@ -1,7 +1,7 @@
 # Hewr's design system
 
 **Hewr has no colour of its own; the apps do.** Everything Hewr draws is ink on neutral. Each app has a hue, and the window
-takes it while that app is open: the frame, the tile, whatever Claude is working on. Swiping to another app changes the
+takes it while that app is open: the frame, the tile, whatever is being worked on. Swiping to another app changes the
 colour of the room. Home is neutral.
 
 Built on [shadcn/ui](https://ui.shadcn.com) (style `base-nova`, on Base UI) and Tailwind 4. All values live in
@@ -46,7 +46,7 @@ Mona Sans, one family. Indian scripts use the computer's own fonts.
   A sheet's corner is the window's 16 px less those 6, so the frame keeps its thickness around it.
 - Sheets and boxes have an edge and no shadow. `shadow-float` is for what floats: the composer, dialogs, the drawer.
 - Motion says where something came from and is over in 300 ms. `working` (light passing over words) is the only thing that
-  repeats, and only while Claude works. Everything stops for people who ask for less motion.
+  repeats, and only while the AI works. Everything stops for people who ask for less motion.
 
 ## Building with it
 
@@ -61,4 +61,4 @@ Mona Sans, one family. Indian scripts use the computer's own fonts.
 ## Words
 
 Say what happens, the way you would to a friend. Sentence case. No code words: "Online", not infrastructure;
-"Versions", not commits. Buttons say what they do. A problem says what is safe and what to do next.
+"Versions", not commits. Name Claude or Codex only where it matters which one it is. Buttons say what they do. A problem says what is safe and what to do next.
