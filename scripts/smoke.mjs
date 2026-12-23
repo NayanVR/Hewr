@@ -62,8 +62,11 @@ const button = (name) => `[...document.querySelectorAll("button")].find((b) => (
 let failed = null;
 try {
   call = await connect();
+  // On a small screen the sidebar is a drawer, and then its buttons are not there to press.
+  await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   await until("the home screen", has("What do you want to make?"));
-  await js(`${button("Finish setting up")}?.click() ?? ${button("Settings")}?.click()`);
+  await until("the settings button", `!!(${button("Finish setting up")} ?? ${button("Settings")})`);
+  await js(`(${button("Finish setting up")} ?? ${button("Settings")}).click()`);
   await until("Codex is found and signed in", `${has("ChatGPT plan")} || ${has("with your API key")} || !!${button("Allow Codex")}`);
   if (await js(`!!${button("Allow Codex")}`)) {
     await js(`${button("Allow Codex")}.click()`);
