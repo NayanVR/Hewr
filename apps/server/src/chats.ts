@@ -8,7 +8,7 @@ import { chats, type ChatRow, items, type ProjectRow, projects, sessions, settin
 import * as git from "./git.ts";
 import { emit, post, update } from "./hub.ts";
 import { nameFrom } from "./name.ts";
-import { closePreview, openPreview, previewFailed, previewInstalling, restartPreview, watched } from "./preview.ts";
+import { closePreview, openPreview, previewFailed, previewGone, previewInstalling, restartPreview, watched } from "./preview.ts";
 import * as providers from "./providers.ts";
 import type { AgentEvent } from "./translate.ts";
 
@@ -79,6 +79,13 @@ export const show = (project: ProjectRow, chat: string, start = openPreview) =>
       }),
     ),
   );
+/** Nothing of this app is shown any more, not even what was still getting ready. Waits until its preview is gone. */
+export const hide = (project: string) =>
+  Effect.suspend(() => {
+    showing.delete(project);
+    closePreview(project);
+    return previewGone(project);
+  });
 export const reshow = (project: ProjectRow) => {
   const chat = showing.get(project.id);
   return chat ? show(project, chat, restartPreview) : Effect.void;

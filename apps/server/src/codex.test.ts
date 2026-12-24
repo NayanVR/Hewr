@@ -11,7 +11,8 @@ import type { AgentEvent } from "./translate.ts";
 // Like a real one, in the user's own folder; Codex treats the one for temporary files differently.
 const home = realpathSync.native(mkdtempSync(join(process.platform === "win32" ? homedir() : tmpdir(), "hewr-codex-")));
 process.env.HEWR_DATA_DIR = join(home, "data");
-process.env.HEWR_PROJECTS_DIR = join(home, "apps");
+const apps = realpathSync.native(mkdtempSync(join(process.platform === "win32" ? homedir() : tmpdir(), "hewr-apps-")));
+process.env.HEWR_PROJECTS_DIR = apps;
 process.env.CODEX_HOME = join(home, "codex");
 const { createTranslator, guard, mayLeave, run } = await import("./codex.ts");
 const { keysOf } = await import("./claude.ts");
@@ -21,6 +22,7 @@ prepareDirs();
 after(() => {
   killAll("SIGKILL");
   cleanUp(home);
+  cleanUp(apps);
 });
 
 test("only adding and removing packages may leave the fence", () => {
@@ -59,7 +61,7 @@ test("problems from Codex are told apart", () => {
 
 // The real one, with a pretend OpenAI behind it. What matters most is what it cannot do.
 test("the real Codex builds, remembers, and cannot leave the app", { skip: !findCommand("codex") && "Codex is not installed" }, async (t) => {
-  const cwd = join(home, "apps/shop");
+  const cwd = join(apps, "shop");
   mkdirSync(cwd, { recursive: true });
   mkdirSync(join(home, "codex"));
   writeFileSync(join(cwd, "CLAUDE.md"), "THE-APPS-NOTES");

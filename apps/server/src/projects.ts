@@ -12,7 +12,7 @@ import { post } from "./hub.ts";
 import { nameFrom } from "./name.ts";
 import { mayBeOnline } from "./parts.ts";
 import { removeFolder } from "./proc.ts";
-import { closePreview, previewData, previewGone } from "./preview.ts";
+import { previewData } from "./preview.ts";
 
 export function change(project: ProjectRow, patch: ProjectPatch) {
   projects.update(project, patch);
@@ -95,8 +95,7 @@ export const forget = Effect.fnUntraced(function* (project: ProjectRow) {
     return yield* new Refused({ message: "This app may still have something in your Cloudflare account. Take it offline and delete what it uses first, or put the app away instead." });
   }
   yield* work.stopAll(project.id); // They still have things to say about this app.
-  closePreview(project.id);
-  yield* previewGone(project.id);
+  yield* work.hide(project.id);
   yield* copies.removeAll(project);
   projects.remove(project.id);
   yield* removeFolder(previewData(project.id));

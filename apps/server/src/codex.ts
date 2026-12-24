@@ -193,7 +193,8 @@ const rule = (access: "deny" | "read", paths: string[]) => Object.fromEntries(pa
 /**
  * On Windows Codex may read the disk, or it refuses to run, and it can't be told to stay out of a folder either: its commands
  * then start in C:\\ instead of the app. So Windows itself is told to keep Codex's accounts out of Hewr's own folder, except for
- * the programs in it. Files that are added later are closed too.
+ * the programs in it. Files that are added later are closed too. The apps are opened here as well: Codex does that by itself, but
+ * in the background, and its first commands would not wait for it.
  */
 const ACCOUNTS = ["CodexSandboxOffline", "CodexSandboxOnline"];
 const closeKeys = Effect.gen(function* () {
@@ -203,6 +204,7 @@ const closeKeys = Effect.gen(function* () {
   if (ACCOUNTS.every((name) => new RegExp(`${name}:.*\\(DENY\\)`).test(out))) return;
   const each = (rights: string) => ACCOUNTS.map((name) => `${name}:(OI)(CI)${rights}`);
   for (const [path, ...args] of [
+    [projectsDir, "/grant", ...each("(RX)")],
     [join(dataDir, "bin"), "/grant", ...each("(RX)")],
     [join(dataDir, "fallback-bin"), "/grant", ...each("(RX)")],
     [dataDir, "/deny", ...each("(R)")], // Last: when it is there, so are the others.
