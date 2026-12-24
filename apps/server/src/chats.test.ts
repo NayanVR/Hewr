@@ -65,7 +65,7 @@ test("changes that cannot be combined leave the app alone, and are not lost", as
   await send(first, "one");
   await done(one);
   // The second starts from before the first: as if both had been at work.
-  await one.until("the open copy to follow", () => readIn(copyOf(second), "made.txt") === "one");
+  await one.until("the open copy to follow", () => existsSync(join(copyOf(second), "made.txt")) && readIn(copyOf(second), "made.txt") === "one");
   await run(git.follow(copyOf(second), "HEAD^"));
   writeFileSync(join(copyOf(second), "made.txt"), "two");
   chats.update(second, { unjoined: true });

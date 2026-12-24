@@ -55,6 +55,8 @@ say({ type: "system", subtype: "init", session_id: "s1" });
 stream({ type: "message_start", message: { id: "m1" } });
 stream({ type: "content_block_start", index: 0, content_block: { type: "text" } });
 for (const word of ["Making", " it", " now"]) stream({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: word } });
+// Before anything is written: tests stop it as soon as they see the file.
+if (prompt.includes("slow")) process.on("SIGINT", () => { appendFileSync(file, " (stopped)"); setTimeout(() => process.exit(1), 300); });
 if (prompt.includes("conflict markers")) {
   for (const [, clash] of prompt.matchAll(/^- (.+)$/gm))
     if (!existsSync("stubborn")) writeFileSync(clash, readFileSync(clash, "utf8").replace(/^(<{7}|={7}|>{7}).*\\n/gm, ""));
@@ -62,7 +64,6 @@ if (prompt.includes("conflict markers")) {
 else writeFileSync(file, prompt);
 writeFileSync("node_modules/claude-args.json", JSON.stringify(process.argv)); // Where git does not look.
 if (prompt.includes("slow")) {
-  process.on("SIGINT", () => { appendFileSync(file, " (stopped)"); setTimeout(() => process.exit(1), 300); });
   setInterval(() => {}, 1000);
 } else {
   setTimeout(() => {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, test } from "node:test";
@@ -74,7 +74,7 @@ test("interrupting a command stops the process, even one that ignores being aske
   const pidFile = join(home, "pid");
   const script = `process.on("SIGTERM", () => {}); require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000)`;
   const fiber = Effect.runFork(exec(process.execPath, ["-e", script]));
-  await sleep(300);
+  for (let i = 0; i < 100 && !existsSync(pidFile); i++) await sleep(100); // It ignores being asked only once it is running.
   const began = Date.now();
   await Effect.runPromise(Fiber.interrupt(fiber));
   if (process.platform !== "win32") assert.ok(Date.now() - began >= 2_500); // Windows does not ask first.
