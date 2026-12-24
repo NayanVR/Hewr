@@ -157,9 +157,6 @@ export function history(project: Target): PartsLogEntry[] {
 
 /* ---------- what the user sees and does ---------- */
 
-// ponytail: Hewr is registered at Cloudflare as private, so only its makers can sign in. Remove this once that is public.
-const canSignIn = process.env.HEWR_PACKAGED !== "1";
-
 /** Waiting for a yes. Only in memory: after a restart the user is shown a fresh one. */
 type Waiting = { plan: PartsPlan; account: string; carryOut: (connection: cloudflare.Connection) => Effect.Effect<void, Problem> };
 const plans = new Map<string, Waiting>();
@@ -197,7 +194,7 @@ export const status = Effect.fnUntraced(function* (project: Target, earlier: Par
       }),
     ),
   );
-  const view: PartsView = { account: cloudflare.connection()?.name ?? null, canSignIn, toolsReady: toolsReady(), parts: partsOf(needs, recorded, cloud, online), site: yield* site.view(project, online), plan: null, problem };
+  const view: PartsView = { account: cloudflare.connection()?.name ?? null, toolsReady: toolsReady(), parts: partsOf(needs, recorded, cloud, online), site: yield* site.view(project, online), plan: null, problem };
   return view;
 });
 

@@ -141,8 +141,6 @@ export const SiteView = Struct({
 export type SiteView = typeof SiteView.Type;
 export const PartsView = Struct({
   account: NullOr(String),
-  /** Whether this copy of Hewr may connect by signing in. If not, a key works. */
-  canSignIn: Boolean,
   /** False until the first check has downloaded what it needs. */
   toolsReady: Boolean,
   parts: Array(Part),

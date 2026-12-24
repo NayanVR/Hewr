@@ -167,20 +167,11 @@ const Raw = ({ label, text }: { label: string; text: string }) => (
   </details>
 );
 
-export function Connect({ canSignIn, onSignIn, onConnect }: { canSignIn: boolean; onSignIn: () => void; onConnect: (token: string) => void }) {
+export function Connect({ onSignIn, onConnect }: { onSignIn: () => void; onConnect: (token: string) => void }) {
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     onConnect(String(new FormData(event.currentTarget).get("token")).trim());
   };
-  // Signing in works for our own account only, until Hewr is registered at Cloudflare for everyone.
-  if (!canSignIn) {
-    return (
-      <div>
-        <p className="text-muted-foreground">Your app goes in your own Cloudflare account, which is free to open. A key from there lets Hewr put it online.</p>
-        <KeyForm submit={submit} />
-      </div>
-    );
-  }
   return (
     <div className="space-y-3">
       <p className="text-muted-foreground">

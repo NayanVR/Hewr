@@ -94,7 +94,7 @@ function Website({ view, work }: { view: PartsView; work: Work }) {
           </Button>
         </div>
       )}
-      {!doing && !view.account && <Connect canSignIn={view.canSignIn} onSignIn={() => void go("site", SIGNING_IN, api("parts.signIn", { id }))} onConnect={(token) => void go("site", "Checking the key…", api("parts.connect", { id, token }))} />}
+      {!doing && !view.account && <Connect onSignIn={() => void go("site", SIGNING_IN, api("parts.signIn", { id }))} onConnect={(token) => void go("site", "Checking the key…", api("parts.connect", { id, token }))} />}
       {!doing && view.account && plan?.about !== "site" && (
         <>
           {site?.state !== "current" && isPending(view) && <p className="text-muted-foreground">First add what your app uses, below.</p>}

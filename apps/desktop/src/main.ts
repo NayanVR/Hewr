@@ -32,7 +32,6 @@ function startServer() {
         ...process.env,
         ELECTRON_RUN_AS_NODE: "1",
         HEWR_SERVER_ROOT: app.isPackaged ? join(process.resourcesPath, "server") : join(app.getAppPath(), "../server"),
-        ...(app.isPackaged ? { HEWR_PACKAGED: "1" } : {}),
         NODE_COMPILE_CACHE: join(app.getPath("userData"), "compile-cache"),
       },
     });
