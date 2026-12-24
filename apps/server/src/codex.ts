@@ -1,4 +1,3 @@
-import { readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, relative } from "node:path";
 import { createInterface } from "node:readline";
@@ -24,8 +23,8 @@ const env = () =>
     npm_config_ignore_scripts: "true",
     npm_config_ignore_pnpmfile: "true",
   });
-/** Windows can fence programs in without asking anyone, on computers that are new enough. */
-const ALWAYS = win ? ["--enable", "prefer_mxc"] : [];
+/** Always the same fence on Windows, whatever the user chose for their terminal: the one `closeKeys` knows how to complete. */
+const ALWAYS = win ? ["-c", "windows.sandbox=elevated", "-c", "windows.allow_mxc=false"] : [];
 
 type Json = Record<string, any>;
 type Listeners = {
@@ -192,16 +191,31 @@ chained or piped, and ask for escalated permissions for it. That is always grant
 
 const rule = (access: "deny" | "read", paths: string[]) => Object.fromEntries(paths.map((path) => [path, access]));
 /**
- * Codex refuses to run on Windows unless it may read the disk, so there only what must stay secret is closed: all of Hewr's own
- * folder but the programs in it. Only what exists, because Codex would make a folder of anything that doesn't.
+ * On Windows Codex may read the disk, or it refuses to run, and it can't be told to stay out of a folder either: its commands
+ * then start in C:\\ instead of the app. So Windows itself is told to keep Codex's accounts out of Hewr's own folder, except for
+ * the programs in it. Files that are added later are closed too.
  */
-const PROGRAMS = ["bin", "fallback-bin", "tools"];
-const secrets = () => readdirSync(dataDir).filter((name) => !PROGRAMS.includes(name)).map((name) => join(dataDir, name));
+const ACCOUNTS = ["CodexSandboxOffline", "CodexSandboxOnline"];
+const closeKeys = Effect.gen(function* () {
+  if (!win) return;
+  const icacls = (path: string, ...args: string[]) => exec("icacls", [path, ...args]);
+  const { out } = yield* icacls(dataDir);
+  if (ACCOUNTS.every((name) => new RegExp(`${name}:.*\\(DENY\\)`).test(out))) return;
+  const each = (rights: string) => ACCOUNTS.map((name) => `${name}:(OI)(CI)${rights}`);
+  for (const [path, ...args] of [
+    [join(dataDir, "bin"), "/grant", ...each("(RX)")],
+    [join(dataDir, "fallback-bin"), "/grant", ...each("(RX)")],
+    [dataDir, "/deny", ...each("(R)")], // Last: when it is there, so are the others.
+  ] as [string, ...string[]][]) {
+    const { code, out } = yield* icacls(path, ...args);
+    if (code !== 0) return yield* Effect.fail(`Hewr couldn’t keep Codex away from its keys, so nothing was started.\n${out.trim()}`);
+  }
+});
 /** The fence. Codex enforces it with the computer's own means, also on whatever its commands start. */
 const fence = () => ({
   extends: ":workspace",
   filesystem: win
-    ? rule("deny", secrets())
+    ? {} // See `closeKeys`.
     : {
         // Everything personal is closed, Hewr's own folder with the user's keys included. Then what an app needs is opened.
         ...rule("deny", [homedir(), dataDir]),
@@ -328,6 +342,7 @@ export const run = (options: Run): Stream.Stream<AgentEvent> =>
       const translate = createTranslator(options.cwd);
       let thread: string | null = null;
       yield* Effect.gen(function* () {
+        yield* closeKeys;
         const ask = yield* connect({
           heard: (method, params) => {
             // Helpers Codex starts have conversations of their own; showing them would interleave two.

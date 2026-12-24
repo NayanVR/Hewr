@@ -13,7 +13,7 @@ const home = realpathSync.native(mkdtempSync(join(process.platform === "win32" ?
 process.env.HEWR_DATA_DIR = join(home, "data");
 process.env.HEWR_PROJECTS_DIR = join(home, "apps");
 process.env.CODEX_HOME = join(home, "codex");
-const { createTranslator, mayLeave, run } = await import("./codex.ts");
+const { createTranslator, guard, mayLeave, run } = await import("./codex.ts");
 const { keysOf } = await import("./claude.ts");
 const { findCommand, prepareDirs } = await import("./env.ts");
 const { killAll } = await import("./proc.ts");
@@ -79,8 +79,9 @@ test("the real Codex builds, remembers, and cannot leave the app", { skip: !find
   t.after(openai.close);
   writeFileSync(
     join(home, "codex/config.toml"),
-    `model_provider = "fake"\n[model_providers.fake]\nname = "fake"\nbase_url = "${openai.url}"\nwire_api = "responses"\nrequires_openai_auth = false\n[mcp_servers.mine]\ncommand = "should-not-start"\n${process.platform === "win32" ? '[windows]\nsandbox = "elevated"\n' : ""}`,
+    `model_provider = "fake"\n[model_providers.fake]\nname = "fake"\nbase_url = "${openai.url}"\nwire_api = "responses"\nrequires_openai_auth = false\n[mcp_servers.mine]\ncommand = "should-not-start"\n`,
   );
+  if (process.platform === "win32") await Effect.runPromise(guard);
   const talk = async (session: string | null, prompt: string) => {
     const events: AgentEvent[] = [];
     await Effect.runPromise(Stream.runForEach(run({ cwd, session, prompt, model: "gpt-6-luna", wishes: "WRITE-IN-GUJARATI" }), (event) => Effect.sync(() => events.push(event))));

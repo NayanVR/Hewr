@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -171,6 +171,7 @@ test("an app can be forgotten while Claude is working on it", async () => {
   // What was not finished can still be found in the folder, and nothing else is left behind.
   assert.equal(execFileSync("git", ["show", `refs/hewr/${chat}:made.txt`], { cwd: path, encoding: "utf8" }), `slow app${STOPPED}`);
   assert.equal(execFileSync("git", ["worktree", "list"], { cwd: path, encoding: "utf8" }).trim().split("\n").length, 1);
+  assert.deepEqual(existsSync(copy) ? readdirSync(copy, { recursive: true }).slice(0, 40) : [], []);
   assert.ok(!existsSync(copy));
   await window.close();
 });

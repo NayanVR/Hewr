@@ -23,6 +23,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: npm install --global @openai/codex
       - run: pnpm typecheck
+      # The real Codex makes these two itself. The pretend one, in the other tests, can't.
+      - if: matrix.files != 'codex'
+        shell: pwsh
+        run: '"CodexSandboxOffline", "CodexSandboxOnline" | ForEach-Object { New-LocalUser $_ -NoPassword }'
       - run: node --test --test-timeout=300000 "apps/server/src/${{ matrix.files }}.test.ts"
 
   installer:

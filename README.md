@@ -74,7 +74,8 @@ gives the same events whichever tool it is. To add one: a file with those, a lin
   for all apps. With none, whoever worked in the chat last carries on. A model no longer offered falls back to the default.
 - **Each tool has its own memory of a chat** (`sessions` in `db.ts`). One that comes back is told what was said since; one that
   is new, or lost its memory, gets the whole chat in short (`recap` in `chats.ts`).
-- **On Windows**, Codex's fence needs the administrator's yes, once, unless Windows is new enough to do without (`guard`).
+- **On Windows**, Codex's fence needs the administrator's yes, once (`guard`). Hewr's own folder is closed to Codex by Windows
+  itself (`closeKeys`). If that fails, nothing runs.
 - **OpenAI allows this for local apps**, but not for commercial or hosted ones. Before charging for Hewr, that has to change
   to their "Sign in with ChatGPT": https://learn.chatgpt.com/docs/app-server
 

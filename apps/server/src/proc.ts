@@ -60,4 +60,6 @@ export const exec = (cmd: string, args: string[], options: SpawnOptions = {}) =>
 
 /** Windows holds on to a folder for a moment after the programs in it have stopped. If it stays held, it is left behind. */
 export const removeFolder = (path: string) =>
-  Effect.ignore(Effect.tryPromise(() => rm(path, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 })));
+  Effect.tryPromise({ try: () => rm(path, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 }), catch: String }).pipe(
+    Effect.catch((error) => Effect.sync(() => console.warn(`Left behind: ${error}`))),
+  );
