@@ -191,11 +191,12 @@ A preview nobody is looking at stops after a minute, and at most two run at once
 
 ## Not built yet
 
-1. A first run against a real Cloudflare account: so far only the pretend one has been used
+1. An app that saves things, and connecting with a key, on a real Cloudflare account: so far only signing in and putting a
+   simple app online have been done there. The first link took about 10 minutes to open, while Cloudflare made its certificate
 2. An address of the user's own (a custom domain), and keys for other services in an app's server
 3. Signing in to Cloudflare for everyone: Hewr is registered there as private, so only members of that account can use it.
-   Making it public needs a logo (`apps/site/logo.png`) and a domain of ours, checked by a DNS
-   record, and can't be undone. After that, remove `canSignIn` in `parts.ts`. Until then others connect with a key
+   Its logo and domain (`hewr.nayanvr.in`, checked by a DNS record) are done. What is left is **Change Visibility** at
+   Cloudflare, which can't be undone. After that, remove `canSignIn` in `parts.ts`. Until then others connect with a key
 4. Pasting pictures into the chat
 5. Signing, notarising, auto-update, an app icon
 6. The phone companion
