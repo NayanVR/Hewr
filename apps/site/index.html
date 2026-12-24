@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hewr: make real apps without code</title>
+<meta name="description" content="A desktop app for people who don’t code. Describe the app you need, and Claude or Codex builds it on your own plan. You keep the code, the data and the hosting.">
+<meta property="og:title" content="Hewr: make real apps without code">
+<meta property="og:description" content="A desktop app for people who don’t code. Describe the app you need, and Claude or Codex builds it on your own plan. You keep the code, the data and the hosting.">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="logo.png">
+<link rel="preload" href="mona-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header>
+  <a class="brand" href="./"><svg class="mark" viewBox="0 0 100 100" aria-hidden="true"><path d="M0 0H32V47L68 33V0H100V100H68V57L32 71V100H0Z"/></svg>Hewr</a>
+  <a href="#yours">What you keep</a>
+  <a href="privacy/">Privacy</a>
+</header>
+<main id="main">
+  <div class="hero">
+    <div class="hero-text">
+      <h1>Shape real apps. Keep every line.</h1>
+      <p class="lead">Hewr is a desktop app for people who don’t code. Say what you need, and Claude or Codex builds it on your own plan.</p>
+      <a class="button" href="https://github.com/NayanVR/Hewr/releases">Get it for Windows</a>
+      <p>An early test version. The Mac version isn’t ready to download yet.</p>
+    </div>
+    <svg class="mark block" viewBox="0 0 100 100" aria-hidden="true"><path d="M0 0H32V47L68 33V0H100V100H68V57L32 71V100H0Z"/></svg>
+  </div>
+
+  <section class="shot" aria-label="Hewr at work">
+    <figure>
+      <picture><source srcset="img/chat-dark.webp" media="(max-width: 820px) and (prefers-color-scheme: dark)" width="802" height="1720"><source srcset="img/chat-light.webp" media="(max-width: 820px)" width="802" height="1720"><source srcset="img/build-dark.webp" media="(prefers-color-scheme: dark)"><img src="img/build-light.webp" width="2720" height="1720" alt="Hewr with a chat on the left and the finished app beside it: an order page for a tiffin service, with lunch and dinner prices and today’s four orders."></picture>
+      <figcaption>An example app, made by asking twice: first for the order page, then for the number of lunches and dinners.</figcaption>
+    </figure>
+  </section>
+
+  <section class="pair">
+    <div>
+      <h2>Say it like you’d tell a friend</h2>
+      <p>Who is it for, and what do they do with it? That is enough to begin. Then ask for changes, or point at the part you mean.</p>
+      <fieldset>
+      <legend>Pick an idea to see how it starts</legend>
+      <label class="idea"><input type="radio" name="idea" id="tiffin" checked><span aria-hidden="true" style="--h:50">T</span>Tiffin orders</label>
+      <label class="idea"><input type="radio" name="idea" id="fees"><span aria-hidden="true" style="--h:345">T</span>Tuition fees</label>
+      <label class="idea"><input type="radio" name="idea" id="salon"><span aria-hidden="true" style="--h:255">S</span>Salon bookings</label>
+      <label class="idea"><input type="radio" name="idea" id="stock"><span aria-hidden="true" style="--h:20">S</span>Shop stock</label>
+      </fieldset>
+    </div>
+    <div class="stage"><div class="ideas">
+      <picture class="p-tiffin"><source srcset="img/idea-tiffin-dark.webp" media="(prefers-color-scheme: dark)"><img src="img/idea-tiffin-light.webp" width="1360" height="540" alt="An order page for my tiffin service. People pick lunch or dinner, veg or non-veg, how many days, and leave their address. I want to see today’s orders in one list." loading="lazy"></picture>
+      <picture class="p-fees"><source srcset="img/idea-fees-dark.webp" media="(prefers-color-scheme: dark)"><img src="img/idea-fees-light.webp" width="1360" height="540" alt="A fee tracker for my tuition classes. Each student has a batch and a monthly fee. Show me who hasn’t paid this month and how much is due in total." loading="lazy"></picture>
+      <picture class="p-salon"><source srcset="img/idea-salon-dark.webp" media="(prefers-color-scheme: dark)"><img src="img/idea-salon-light.webp" width="1360" height="540" alt="A booking page for my salon. People choose a service, see its price and how long it takes, and pick a free time. I want a page with the day’s appointments." loading="lazy"></picture>
+      <picture class="p-stock"><source srcset="img/idea-stock-dark.webp" media="(prefers-color-scheme: dark)"><img src="img/idea-stock-light.webp" width="1360" height="540" alt="A stock list for my shop. I add items with a price and quantity, tap plus or minus when I sell or buy, and see what is running low." loading="lazy"></picture>
+    </div></div>
+  </section>
+
+  <section class="pair flip">
+    <div>
+      <h2>See the cost, then say yes</h2>
+      <p>Your app goes online in your own Cloudflare account. First you read what will be added and what it costs. Nothing happens until you agree.</p>
+      <p>You give permission on Cloudflare’s own page, so Hewr never sees your password. <a href="privacy/#cloudflare">What Hewr may do there</a></p>
+    </div>
+    <div class="stage"><picture><source srcset="img/online-dark.webp" media="(prefers-color-scheme: dark)"><img src="img/online-light.webp" width="1104" height="830" alt="Hewr’s Online page. It says anyone with the link can open the app and that it is free, with two buttons: Put it online, and Not now." loading="lazy"></picture></div>
+  </section>
+
+  <section class="pair">
+    <div>
+      <h2>Go back whenever you like</h2>
+      <p>Every change is kept as a version. If something was better yesterday, go back to it. The newer versions stay, so you can return to those too.</p>
+    </div>
+    <div class="stage"><picture><source srcset="img/versions-dark.webp" media="(prefers-color-scheme: dark)"><img src="img/versions-light.webp" width="1104" height="600" alt="Hewr’s Versions page: a list of changes with a Go back button beside each earlier one." loading="lazy"></picture></div>
+  </section>
+
+  <section class="yours" id="yours">
+    <h2>It’s yours, even without Hewr</h2>
+    <dl>
+      <div><dt>The code</dt><dd>A normal folder on your computer. Copy it, back it up, or hand it to a developer.</dd></div>
+      <div><dt>The data</dt><dd>What people type into your app online is kept in your Cloudflare account or on their own device. It never passes through us.</dd></div>
+      <div><dt>The website</dt><dd>It runs in your Cloudflare account, and stays online if you stop using Hewr.</dd></div>
+      <div><dt>Your AI plan</dt><dd>Hewr runs the Claude or Codex on your computer, which you sign in to yourself. It never reads or keeps that sign-in.</dd></div>
+    </dl>
+  </section>
+
+  <section class="ask">
+    <h2>Good to know</h2>
+    <div>
+      <details open><summary>What do I need?</summary><p>A Windows computer, and a Claude or ChatGPT plan. To put an app online you also need a Cloudflare account, which is free to open.</p></details>
+      <details><summary>Can Hewr delete my data?</summary><p>Only when you choose to. What your app no longer uses is kept until you delete it by name, and a change that could lose information is marked before you agree to it.</p></details>
+      <details><summary>Can I disconnect Cloudflare?</summary><p>Yes, on the Online page in Hewr or in your Cloudflare account. Apps that are already online stay online.</p></details>
+      <details><summary>Why does Windows warn me?</summary><p>This early version isn’t signed yet, so Windows doesn’t know who made it. If you got it from the link on this page and want to go on, choose More info, then Run anyway.</p></details>
+    </div>
+  </section>
+</main>
+<footer>
+  <div class="close">
+    <div><h2>Watch it take shape</h2><a class="button" href="https://github.com/NayanVR/Hewr">Follow on GitHub</a></div>
+    <svg class="mark" viewBox="0 0 100 100" aria-hidden="true"><path d="M0 0H32V47L68 33V0H100V100H68V57L32 71V100H0Z"/></svg>
+  </div>
+  <div class="small"><p>Hewr is independent. It is not made or endorsed by Anthropic or Cloudflare.</p><a href="privacy/">Privacy</a><a href="https://github.com/NayanVR/Hewr/issues">Ask a question</a></div>
+</footer>
+</body>
+</html>

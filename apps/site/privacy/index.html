@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy at Hewr</title>
+<meta name="description" content="What Hewr keeps, where it keeps it, and what it may do in your Cloudflare account.">
+<meta property="og:title" content="Privacy at Hewr">
+<meta property="og:description" content="What Hewr keeps, where it keeps it, and what it may do in your Cloudflare account.">
+<link rel="icon" href="../logo.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="../logo.png">
+<link rel="preload" href="../mona-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header>
+  <a class="brand" href="../"><svg class="mark" viewBox="0 0 100 100" aria-hidden="true"><path d="M0 0H32V47L68 33V0H100V100H68V57L32 71V100H0Z"/></svg>Hewr</a>
+  <a href="../#yours">What you keep</a>
+  <a href="./" aria-current="page">Privacy</a>
+</header>
+<main class="read">
+  <h1>Your apps stay with you</h1>
+  <p class="lead">Hewr runs on your computer. We have no accounts and no servers that receive your apps, chats or data.</p>
+  <p>Last changed on 24 December 2026.</p>
+
+  <h2>What is kept on your computer</h2>
+  <p>Your apps, your chats, your settings, and the connections you make. We can’t see any of it. The Hewr app has no analytics and doesn’t report what you do.</p>
+
+  <h2>What goes to Claude or Codex</h2>
+  <p>To build your app, Hewr runs the Claude or Codex program on your computer. What you write, and the parts of your app it needs to read, go to the company behind it: Anthropic for Claude, OpenAI for Codex. That is under your own agreement with them. Both can also look things up online.</p>
+  <p>If you switch from one to the other in a chat, the new one is told what was said before.</p>
+  <p>Both work inside your app’s folder. On Windows, Codex can also read other files on your computer, but not change them. Hewr’s own folder, where your keys are, is closed to it.</p>
+  <p>Hewr never reads, keeps or passes on your Claude or ChatGPT sign-in. If you choose to use an Anthropic key instead, it is kept on your computer and used only to run Claude.</p>
+
+  <h2 id="cloudflare">What Hewr may do in your Cloudflare account</h2>
+  <p>Only if you connect it, and only to put your apps online. You allow it on Cloudflare’s own page, by signing in or by making a key. Either way, Hewr may:</p>
+  <ul>
+    <li>Add, update and remove your apps (Workers).</li>
+    <li>Make, change and delete the databases your apps use (D1).</li>
+    <li>Make, change and delete the file storage your apps use (R2).</li>
+    <li>Make, change and delete lists of work that can wait (Queues).</li>
+    <li>Read your account’s name and settings, so you can see where your app goes.</li>
+    <li>Stay connected, so you don’t have to sign in every time.</li>
+  </ul>
+  <p>Cloudflare gives these permissions for the whole account, not only for what Hewr made. Hewr looks at the names of what is there to find its own, and shows you every change before it makes it.</p>
+  <p>The connection is kept on your computer. It is never sent to us and never shown to Claude or Codex.</p>
+
+  <h2>How to disconnect</h2>
+  <p>Choose Disconnect on the Online page in Hewr. That removes the connection from your computer and, if you signed in, asks Cloudflare to cancel it. You can also cancel it in your Cloudflare account. If you used a key, delete the key there too.</p>
+  <p>Disconnecting doesn’t take your apps offline or delete anything in them.</p>
+
+  <h2>What else Hewr downloads</h2>
+  <p>Hewr gets the building blocks for your apps from public services such as npm and GitHub. As with any download, they can see your internet address.</p>
+
+  <h2>People who use your apps</h2>
+  <p>What they type is kept on their own device or in your Cloudflare account. You decide what to ask them for and how long to keep it, and you are responsible for telling them.</p>
+
+  <h2>This website</h2>
+  <p>It has no cookies and no analytics. It is hosted by Vercel, which handles technical details of each visit, such as your internet address, to deliver the page and keep it safe.</p>
+
+  <h2>Questions</h2>
+  <p><a href="https://github.com/NayanVR/Hewr/issues">Ask on GitHub</a>. Questions there are public, so leave out anything private. If this page changes, the new date will be at the top.</p>
+</main>
+<footer>
+  <div class="small" style="margin-top:0"><p>Hewr is independent. It is not made or endorsed by Anthropic or Cloudflare.</p><a href="../">Home</a><a href="https://github.com/NayanVR/Hewr/issues">Ask a question</a></div>
+</footer>
+</body>
+</html>

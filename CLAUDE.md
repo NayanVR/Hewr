@@ -38,6 +38,7 @@ pnpm check                                      # types, tests, build, bundle bu
 - `apps/server`: all the logic. New calls go in `router.ts`; anything that changes something goes through `finish`.
 - `apps/web`: only displays. Plain React; `wire.ts` is the one file that knows about Effect.
 - `apps/desktop`: the window and native things only.
+- `apps/site`: the public website, plain HTML and CSS. Its privacy page describes what Hewr really does: change both together.
 - `apps/server/templates/starter/CLAUDE.md` is **not about this repo**. It is given to Claude inside every app a user
   makes. Change it only to change how those apps are built.
 

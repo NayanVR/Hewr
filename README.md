@@ -27,6 +27,7 @@ apps/web        React UI. Talks only to the server, so a browser or a phone can 
 apps/server     Node. Runs the AI tools, the previews, git and SQLite.
   runtime/      Runs inside the user's project: Vite plus the bridge to the preview.
   templates/    What every new app starts from.
+apps/site       The public website: plain HTML and CSS, no build. On Vercel, set Root Directory to apps/site.
 packages/contracts   Every type and schema that crosses the wire.
 ```
 
@@ -193,7 +194,8 @@ A preview nobody is looking at stops after a minute, and at most two run at once
 1. A first run against a real Cloudflare account: so far only the pretend one has been used
 2. An address of the user's own (a custom domain), and keys for other services in an app's server
 3. Signing in to Cloudflare for everyone: Hewr is registered there as private, so only members of that account can use it.
-   Making it public needs a logo and a domain of ours, and can't be undone. Until then others connect with a key
+   Making it public needs a logo (`apps/site/logo.png`) and a domain of ours, checked by a DNS
+   record, and can't be undone. After that, remove `canSignIn` in `parts.ts`. Until then others connect with a key
 4. Pasting pictures into the chat
 5. Signing, notarising, auto-update, an app icon
 6. The phone companion

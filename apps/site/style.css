@@ -1,0 +1,183 @@
+/* Hewr's website. Same rules as the app (apps/web/DESIGN.md): ink on neutral, and the colour comes from the app you pick. */
+@font-face {
+  font-family: "Mona Sans";
+  font-weight: 200 900;
+  font-display: swap;
+  src: url("mona-sans.woff2") format("woff2");
+}
+
+:root {
+  color-scheme: light dark;
+  --hue: 50;
+  --ground: light-dark(oklch(1 0 0), oklch(0.18 0 0));
+  --ink: light-dark(oklch(0.19 0 0), oklch(0.96 0 0));
+  --quiet: light-dark(oklch(0.46 0 0), oklch(0.74 0 0));
+  --field: light-dark(oklch(0.945 0.018 var(--hue)), oklch(0.24 0.03 var(--hue)));
+  --tile: oklch(0.82 0.12 var(--hue));
+  --on-tile: oklch(0.27 0.07 var(--hue));
+  --button: light-dark(oklch(0.19 0 0), oklch(0.97 0 0));
+  --on-button: light-dark(oklch(0.99 0 0), oklch(0.17 0 0));
+  --edge: clamp(20px, 4vw, 64px);
+  --gap: clamp(96px, 13vw, 184px);
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --big: clamp(38px, 6.2vw, 100px);
+  --title: clamp(30px, 3.9vw, 58px);
+  --lead: clamp(18px, 1.5vw, 21px);
+}
+/* The idea that is picked colours the whole page. */
+:root:has(#fees:checked) { --hue: 345; }
+:root:has(#salon:checked) { --hue: 255; }
+:root:has(#stock:checked) { --hue: 20; }
+
+* { box-sizing: border-box; margin: 0; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body {
+  background: var(--ground);
+  color: var(--ink);
+  font: 17px/1.55 "Mona Sans", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+}
+img { display: block; width: 100%; height: auto; }
+a { color: inherit; text-underline-offset: 0.2em; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+h1, h2 { font-weight: 650; letter-spacing: -0.035em; line-height: 1.02; text-wrap: balance; }
+h1 { font-size: var(--big); }
+h2 { font-size: var(--title); }
+h3 { font-size: var(--lead); font-weight: 650; }
+p { text-wrap: pretty; max-width: 58ch; }
+.lead { font-size: var(--lead); line-height: 1.5; max-width: 40ch; }
+
+.mark { fill: currentColor; display: block; }
+.skip { position: absolute; left: -999px; }
+.skip:focus { left: var(--edge); top: 8px; z-index: 2; background: var(--ground); padding: 8px; }
+
+header { position: relative; z-index: 1; display: flex; align-items: center; gap: 28px; padding: 22px var(--edge); }
+header a { text-decoration: none; padding: 8px 0; }
+header a:hover { text-decoration: underline; }
+.brand { display: flex; align-items: center; gap: 10px; margin-right: 12px; font-size: 20px; font-weight: 650; letter-spacing: -0.02em; }
+.brand .mark { width: 20px; }
+
+.button {
+  display: inline-block;
+  padding: 14px 22px;
+  border-radius: 10px;
+  background: var(--button);
+  color: var(--on-button);
+  font-weight: 600;
+  text-decoration: none;
+  transition: transform 140ms ease, opacity 180ms ease;
+}
+.button:hover { opacity: 0.86; text-decoration: none; }
+.button:active { transform: scale(0.97); }
+
+/* First screen: the mark, far larger than the window. */
+.hero { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; min-height: min(80svh, 860px); margin-top: -84px; padding: 110px var(--edge) 64px; overflow: clip; }
+.hero-text { position: relative; width: min(52vw, 860px); }
+.hero h1 { margin-bottom: 32px; }
+.hero .button { margin: 32px 0 14px; }
+.hero .block { position: absolute; left: 58vw; top: 50%; width: 50vw; translate: 0 -50%; color: var(--tile); transition: color 500ms ease; }
+
+section { padding: 0 var(--edge); margin-top: var(--gap); }
+.shot { margin-top: 0; }
+.shot img { border-radius: 14px; }
+.shot figure { background: var(--field); border-radius: 18px; padding: 6px; transition: background 500ms ease; }
+.shot figcaption { padding: 12px 12px 8px; }
+
+/* A picture of the app on a field in the app's colour. */
+.stage { display: grid; place-items: center; background: var(--tile); border-radius: 18px; padding: clamp(20px, 5vw, 80px); transition: background 500ms ease; }
+.stage picture { width: 100%; max-width: 620px; border-radius: 14px; overflow: hidden; padding: clamp(8px, 1.4vw, 20px); background: light-dark(oklch(1 0 0), oklch(0.18 0 0)); }
+
+.pair { display: grid; grid-template-columns: 5fr 7fr; gap: clamp(32px, 5vw, 88px); align-items: center; }
+.pair.flip { grid-template-columns: 7fr 5fr; }
+.pair.flip .stage { order: -1; }
+.pair h2 { margin-bottom: 24px; }
+.pair p + p { margin-top: 16px; }
+
+fieldset { border: 0; padding: 0; margin-top: 32px; min-width: 0; display: grid; gap: 8px; }
+legend { padding: 0; margin-bottom: 14px; }
+.idea { display: flex; align-items: center; gap: 14px; padding: 10px; border-radius: 14px; font-size: var(--lead); font-weight: 600; cursor: pointer; transition: background 180ms ease; }
+.idea:hover, .idea:has(:checked) { background: var(--field); }
+.idea:has(:focus-visible) { outline: 3px solid var(--ink); outline-offset: 2px; }
+.idea input { position: absolute; opacity: 0; }
+.idea span { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; background: oklch(0.82 0.12 var(--h)); color: oklch(0.27 0.07 var(--h)); font-weight: 750; }
+.ideas { display: grid; width: 100%; max-width: 760px; }
+.ideas picture { grid-area: 1 / 1; max-width: none; opacity: 0; visibility: hidden; transition: opacity 300ms ease; }
+:root:has(#tiffin:checked) .p-tiffin,
+:root:has(#fees:checked) .p-fees,
+:root:has(#salon:checked) .p-salon,
+:root:has(#stock:checked) .p-stock { opacity: 1; visibility: visible; }
+
+.yours { background: var(--field); padding-block: clamp(72px, 9vw, 136px); transition: background 500ms ease; }
+.yours dl { display: grid; grid-template-columns: repeat(12, 1fr); gap: 56px clamp(24px, 3vw, 48px); margin-top: clamp(40px, 5vw, 72px); }
+.yours div { grid-column: span 5; }
+.yours div:nth-child(even) { grid-column: 7 / span 6; }
+dt { font-size: clamp(22px, 2vw, 30px); font-weight: 650; letter-spacing: -0.02em; margin-bottom: 8px; }
+dd { margin: 0; max-width: 46ch; }
+
+.ask { display: grid; grid-template-columns: 5fr 7fr; gap: 32px clamp(32px, 5vw, 88px); align-items: start; }
+details { border-radius: 14px; background: var(--field); transition: background 500ms ease; }
+details + details { margin-top: 8px; }
+summary { padding: 18px 20px; font-size: var(--lead); font-weight: 600; cursor: pointer; border-radius: 14px; }
+details p { padding: 0 20px 20px; }
+
+footer { margin-top: var(--gap); padding: clamp(56px, 7vw, 104px) var(--edge) 32px; background: var(--tile); color: var(--on-tile); transition: background 500ms ease; }
+footer :focus-visible { outline-color: var(--on-tile); }
+.close { display: flex; align-items: flex-end; justify-content: space-between; gap: 40px; }
+.close .mark { width: clamp(110px, 21vw, 320px); flex: none; }
+.close h2 { margin-bottom: 28px; }
+footer .button { background: var(--on-tile); color: var(--tile); }
+.small { display: flex; flex-wrap: wrap; gap: 8px 28px; margin-top: clamp(48px, 6vw, 88px); font-size: 15px; }
+.small p { margin-right: auto; }
+
+/* Pages that are only read. */
+.read { max-width: 760px; padding: clamp(40px, 7vw, 96px) var(--edge) 0; margin-inline: auto; }
+.read h1 { font-size: var(--title); margin-bottom: 24px; }
+.read h2 { font-size: clamp(22px, 2vw, 28px); letter-spacing: -0.02em; line-height: 1.2; margin: 56px 0 12px; }
+.read p + p, .read ul, .read ul + p { margin-top: 14px; }
+.read ul { padding-left: 1.2em; }
+.read li + li { margin-top: 8px; }
+
+@media (max-width: 820px) {
+  header { gap: 20px; padding-block: 14px; }
+  .hero { min-height: 0; margin-top: 0; padding: 36px var(--edge) 0; }
+  .hero-text { width: auto; }
+  .hero h1 { margin-bottom: 24px; }
+  .hero .block { position: static; translate: none; width: 100%; margin: 40px 0 -16vw; }
+  .brand { margin-right: auto; }
+  .stage { padding: 10px; }
+  .stage picture { padding: 4px; }
+  .shot { position: relative; margin-top: 24px; }
+  .pair, .pair.flip, .ask { grid-template-columns: 1fr; }
+  .pair.flip .stage { order: 0; }
+  fieldset { grid-template-columns: 1fr 1fr; }
+  .idea { font-size: 16px; line-height: 1.25; }
+  .yours dl { display: block; }
+  .yours div + div { margin-top: 36px; }
+  .close { flex-direction: column-reverse; align-items: flex-start; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* One block, cut into an H: what the mark does in the app while work gets done. */
+  .hero .block { animation: cut 1.2s 200ms cubic-bezier(0.76, 0, 0.24, 1) backwards; }
+  @keyframes cut {
+    from { clip-path: polygon(0 0, 32% 0, 32% 0, 68% 0, 68% 0, 100% 0, 100% 100%, 68% 100%, 68% 100%, 32% 100%, 32% 100%, 0 100%); }
+    50% { clip-path: polygon(0 0, 32% 0, 32% 47%, 68% 33%, 68% 0, 100% 0, 100% 100%, 68% 100%, 68% 100%, 32% 100%, 32% 100%, 0 100%); }
+    to { clip-path: polygon(0 0, 32% 0, 32% 47%, 68% 33%, 68% 0, 100% 0, 100% 100%, 68% 100%, 68% 57%, 32% 71%, 32% 100%, 0 100%); }
+  }
+  /* Where the browser can tie motion to scrolling; everywhere else things are simply there. */
+  @supports (animation-timeline: view()) {
+    .pair > *, .pair h2, .idea, .yours h2, .yours dl > div, .ask h2, details, .close > *, .shot figure {
+      animation: rise linear backwards;
+      animation-timeline: view();
+      animation-range: entry 0% entry 70%;
+    }
+    /* Moves only: nothing is ever hidden while it waits. */
+    @keyframes rise { from { transform: translateY(36px); } }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  * { transition: none !important; }
+}
