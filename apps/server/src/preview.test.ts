@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, test } from "node:test";
@@ -8,7 +8,7 @@ import { Effect, Fiber } from "effect";
 import type { Target } from "./preview.ts";
 import { cleanUp, fakeApp, freePort } from "./fake.ts";
 
-const home = mkdtempSync(join(tmpdir(), "hewr-preview-"));
+const home = realpathSync.native(mkdtempSync(join(tmpdir(), "hewr-preview-"))); // Windows gives a shortened name.
 process.env.HEWR_DATA_DIR = join(home, "data");
 process.env.HEWR_PROJECTS_DIR = join(home, "apps");
 const preview = await import("./preview.ts");

@@ -12,7 +12,7 @@ import { post } from "./hub.ts";
 import { nameFrom } from "./name.ts";
 import { mayBeOnline } from "./parts.ts";
 import { removeFolder } from "./proc.ts";
-import { closePreview, previewData } from "./preview.ts";
+import { closePreview, previewData, previewGone } from "./preview.ts";
 
 export function change(project: ProjectRow, patch: ProjectPatch) {
   projects.update(project, patch);
@@ -96,6 +96,7 @@ export const forget = Effect.fnUntraced(function* (project: ProjectRow) {
   }
   yield* work.stopAll(project.id); // They still have things to say about this app.
   closePreview(project.id);
+  yield* previewGone(project.id);
   yield* copies.removeAll(project);
   projects.remove(project.id);
   yield* removeFolder(previewData(project.id));

@@ -1,6 +1,6 @@
-import { realpathSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { type ProviderStatus, Refused, type StepAction } from "@hewr/contracts";
 import { Effect, Queue, Semaphore, Stream } from "effect";
@@ -190,19 +190,23 @@ Adding or removing a package has to leave that fence: run exactly \`pnpm add <na
 chained or piped, and ask for escalated permissions for it. That is always granted. Nothing else is, so do not ask.
 \`pnpm run check\` works without. Do not start servers, and do not use git: every message is saved as a version by itself.`;
 
-/** What an app's commands use, besides the app itself: our pnpm and the runtime it is started with. */
-const NEEDED = [join(dataDir, "bin"), join(dataDir, "fallback-bin"), serverRoot, win ? dirname(process.execPath) : process.execPath];
-/** It starts itself again inside the fence, to change files. Its programs are next to or below the one that is started. */
-const codexFolder = () => dirname(dirname(realpathSync(findCommand("codex")!.at(-1)!)));
-const readable = (paths: string[]) => Object.fromEntries(paths.map((path) => [path, "read"]));
+const rule = (access: "deny" | "read", paths: string[]) => Object.fromEntries(paths.map((path) => [path, access]));
+/**
+ * Codex refuses to run on Windows unless it may read the disk, so there only what must stay secret is closed: all of Hewr's own
+ * folder but the programs in it. Only what exists, because Codex would make a folder of anything that doesn't.
+ */
+const PROGRAMS = ["bin", "fallback-bin", "tools"];
+const secrets = () => readdirSync(dataDir).filter((name) => !PROGRAMS.includes(name)).map((name) => join(dataDir, name));
 /** The fence. Codex enforces it with the computer's own means, also on whatever its commands start. */
 const fence = () => ({
-  ...(win
-    ? // Commands run as a Windows user of their own there, which can open nothing until it is allowed. Closing a folder
-      // instead would have Windows mark every file in it, and it refuses to open the app inside a closed one.
-      { filesystem: { ":minimal": "read", ":workspace_roots": { ".": "write", ".git": "read" }, ...readable([...NEEDED, codexFolder()]) } }
-    : // Everything personal is closed, Hewr's own folder with the user's keys included. Then what an app needs is opened.
-      { extends: ":workspace", filesystem: { [homedir()]: "deny", [dataDir]: "deny", ...readable([projectsDir, ...NEEDED]) } }),
+  extends: ":workspace",
+  filesystem: win
+    ? rule("deny", secrets())
+    : {
+        // Everything personal is closed, Hewr's own folder with the user's keys included. Then what an app needs is opened.
+        ...rule("deny", [homedir(), dataDir]),
+        ...rule("read", [projectsDir, join(dataDir, "bin"), join(dataDir, "fallback-bin"), serverRoot, process.execPath]),
+      },
   network: { enabled: false },
 });
 /** The user's own hooks, plugins and helpers are for their terminal, not for this. */

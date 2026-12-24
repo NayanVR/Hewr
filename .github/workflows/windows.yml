@@ -2,12 +2,16 @@
 name: Windows
 on:
   pull_request:
-  push: { branches: [main] }
+  push: { branches: [main], tags: ["v*"] }
   workflow_dispatch:
 permissions: { contents: read }
 
 jobs:
   tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        files: ["codex", "{server,chats}", "{site,parts,preview,signin,translate}"]
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -19,7 +23,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: npm install --global @openai/codex
       - run: pnpm typecheck
-      - run: node --test --test-timeout=300000 "apps/server/src/*.test.ts"
+      - run: node --test --test-timeout=300000 "apps/server/src/${{ matrix.files }}.test.ts"
 
   installer:
     runs-on: windows-latest
@@ -45,3 +49,18 @@ jobs:
         with:
           name: hewr-windows
           path: apps/desktop/release/*.exe
+
+  # A version tag puts the installer on the download page, but only when everything above passed.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [tests, installer]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: hewr-windows }
+      - run: |
+          mv *.exe Hewr-Setup.exe
+          gh release create "$GITHUB_REF_NAME" Hewr-Setup.exe --repo "$GITHUB_REPOSITORY" --title "Hewr ${GITHUB_REF_NAME#v}" --prerelease \
+            --notes "For Windows. It isn't signed yet: if Windows warns about it, choose More info, then Run anyway."
+        env: { GH_TOKEN: "${{ github.token }}" }

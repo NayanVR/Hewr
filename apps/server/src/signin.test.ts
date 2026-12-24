@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import { Effect } from "effect";
 import { cleanUp } from "./fake.ts";
 import { fakeCloudflare } from "./cloudflare.fake.ts";
 
-const home = mkdtempSync(join(tmpdir(), "hewr-signin-"));
+const home = realpathSync.native(mkdtempSync(join(tmpdir(), "hewr-signin-"))); // Windows gives a shortened name.
 const fake = await fakeCloudflare();
 process.env.HEWR_DATA_DIR = home;
 process.env.HEWR_CLOUDFLARE_URL = fake.url;

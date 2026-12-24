@@ -82,7 +82,7 @@ function ProviderRow({ provider, main }: { provider: ProviderStatus; main: boole
       : `Your browser opens on ${name}’s own page. Hewr never sees your password.`,
     unguarded: busy
       ? "Waiting for Windows. Choose Yes when it asks."
-      : `Last step: Windows asks once if ${name} may set up a safe area. It keeps ${name} inside your apps, away from your other files.`,
+      : `Last step: Windows asks once if ${name} may set up a safe area. It stops ${name} from changing anything outside your apps.`,
     ready: via === "api-key" ? "Ready, with your API key. You’re billed for what you use." : `Ready, on your ${plan}${kind} plan.`,
   }[state];
   const button = {

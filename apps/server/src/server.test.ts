@@ -184,7 +184,7 @@ test("closing the window does not cut a change in half", async () => {
   await sleep(100);
   assert.ok(projects.get(id));
   await window.close();
-  await sleep(1_000);
+  for (let waited = 0; projects.get(id) && waited < 15_000; waited += 50) await sleep(50);
   assert.equal(projects.get(id), undefined);
 });
 

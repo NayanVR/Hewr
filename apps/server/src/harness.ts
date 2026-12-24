@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { after } from "node:test";
@@ -15,7 +15,7 @@ import { cleanUp, fakeApp, fakeClaude, fakeCodex, freePort } from "./fake.ts";
 
 /** A real server with a stand-in Claude, and windows that talk to it. Importing this starts one. */
 
-export const home = mkdtempSync(join(tmpdir(), "hewr-test-"));
+export const home = realpathSync.native(mkdtempSync(join(tmpdir(), "hewr-test-"))); // Windows gives a shortened name.
 process.env.HEWR_DATA_DIR = join(home, "data");
 process.env.HEWR_PROJECTS_DIR = join(home, "apps");
 process.env.ANTHROPIC_API_KEY = "sk-ant-from-the-shell";

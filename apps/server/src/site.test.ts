@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
@@ -12,7 +12,7 @@ import { cleanUp, freePort } from "./fake.ts";
 
 // A real app made from the starter, built by the real Vite, with its server on Cloudflare's real runtime. Only the account
 // is pretend. The first run downloads that runtime, about 60 MB.
-const home = mkdtempSync(join(tmpdir(), "hewr-site-"));
+const home = realpathSync.native(mkdtempSync(join(tmpdir(), "hewr-site-"))); // Windows gives a shortened name.
 const data = join(home, "data");
 const cache = fileURLToPath(new URL("../../../node_modules/.cache/hewr-tools", import.meta.url));
 mkdirSync(data);

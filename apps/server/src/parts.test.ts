@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -10,7 +10,7 @@ import { cleanUp } from "./fake.ts";
 import { ACCOUNT, fakeCloudflare } from "./cloudflare.fake.ts";
 
 // The real OpenTofu and the real Cloudflare plugin, against a pretend Cloudflare. The first run downloads about 75 MB.
-const home = mkdtempSync(join(tmpdir(), "hewr-parts-"));
+const home = realpathSync.native(mkdtempSync(join(tmpdir(), "hewr-parts-"))); // Windows gives a shortened name.
 const data = join(home, "data");
 const cache = fileURLToPath(new URL("../../../node_modules/.cache/hewr-tools", import.meta.url));
 mkdirSync(data);
