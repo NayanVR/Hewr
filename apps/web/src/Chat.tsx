@@ -1,4 +1,4 @@
-import type { About, ChatItem } from "@hewr/contracts";
+import { type About, type ChatItem, PROVIDERS } from "@hewr/contracts";
 import { Check, ChevronRight, CircleSlash, Loader, X } from "lucide-react";
 import Markdown from "markdown-to-jsx";
 import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -176,15 +176,20 @@ function Version({ item, undone, running }: { item: Of<"version">; undone: boole
 const time = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
 
 function Problem({ item, retry }: { item: Of<"problem">; retry: (() => void) | undefined }) {
+  const setup = useApp((s) => s.setup);
+  const chat = useApp((s) => s.open!.chat);
   if (item.code === "stopped") return <p className="text-muted-foreground">Stopped.</p>;
+  const { name, plan } = PROVIDERS[item.provider ?? "claude"];
+  // Another tool that could take over. It is told what was said so far.
+  const other = item.provider && item.code !== "failed" ? setup?.providers.find(({ id, state, models }) => id !== item.provider && state === "ready" && models[0]) : undefined;
   return (
     <Alert className="rounded-xl px-3.5 py-3">
       <AlertDescription className="leading-relaxed text-foreground">
       <p>
         {item.code === "limit"
-          ? `You’ve used up your Claude plan for now.${item.resetsAt ? ` It’s available again ${time.format(item.resetsAt)}.` : ""} Your app is safe.`
+          ? `You’ve used up your ${plan} plan for now.${item.resetsAt ? ` It’s available again ${time.format(item.resetsAt)}.` : ""} Your app is safe.`
           : item.code === "signed-out"
-            ? "Claude needs you to sign in again."
+            ? `${name} needs you to sign in again.`
             : "Something went wrong, and this wasn’t finished. Your app is safe."}
       </p>
       {item.code === "failed" && item.text && (
@@ -198,11 +203,16 @@ function Problem({ item, retry }: { item: Of<"problem">; retry: (() => void) | u
           <Button
             variant="outline"
             onClick={() => {
-              const { setup } = useApp.getState();
-              useApp.setState({ setupOpen: true, setup: setup && { ...setup, claude: "signed-out" } });
+              const providers = setup?.providers.map((p) => (p.id === item.provider ? { ...p, state: "signed-out" as const } : p));
+              useApp.setState({ setupOpen: true, setup: setup && { ...setup, providers: providers! } });
             }}
           >
             Sign in
+          </Button>
+        )}
+        {retry && chat && other && (
+          <Button variant="outline" onClick={async () => (await attempt(api("chat.update", { chat, model: other.models[0]!.id }).then(() => true))) && retry()}>
+            Carry on with {PROVIDERS[other.id].name}
           </Button>
         )}
         {retry && (

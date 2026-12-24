@@ -1,6 +1,7 @@
 import type { PartsView } from "@hewr/contracts";
 import { PageTitle, Section } from "@/components/page.tsx";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { cn } from "cn";
 import { api, attempt } from "./api.ts";
 import { ago } from "./Home.tsx";
 import { Connect, Doing, History, isPending, Parts, Review, Trouble, useWork, type Work } from "./Parts.tsx";
@@ -28,7 +29,7 @@ export function Online() {
         <p className="text-muted-foreground">
           {shares
             ? "Online, it’s kept in your own account, in the parts above. What you type into the preview is only for trying things out, and stays on this computer."
-            : "Kept on the device of whoever typed it. If people should see each other’s, ask Claude for that in the chat."}
+            : "Kept on the device of whoever typed it. If people should see each other’s, ask for that in the chat."}
         </p>
       </Section>
       {view?.account && !doing && (
@@ -79,7 +80,7 @@ function Website({ view, work }: { view: PartsView; work: Work }) {
       <Doing work={work} about="site" />
       {doing?.label === SIGNING_IN && (
         <div className="flex gap-2">
-          <a className={buttonVariants({ variant: "outline" })} href="http://localhost:8976/" target="_blank" rel="noreferrer">
+          <a className={cn(buttonVariants({ variant: "outline" }))} href="http://localhost:8976/" target="_blank" rel="noreferrer">
             Open the page again
           </a>
           <Button variant="ghost" onClick={() => void attempt(api("parts.disconnect", { id }))}>
@@ -87,7 +88,7 @@ function Website({ view, work }: { view: PartsView; work: Work }) {
           </Button>
         </div>
       )}
-      {!doing && !view.account && <Connect onSignIn={() => void go("site", SIGNING_IN, api("parts.signIn", { id }))} onConnect={(token) => void go("site", "Checking the key…", api("parts.connect", { id, token }))} />}
+      {!doing && !view.account && <Connect canSignIn={view.canSignIn} onSignIn={() => void go("site", SIGNING_IN, api("parts.signIn", { id }))} onConnect={(token) => void go("site", "Checking the key…", api("parts.connect", { id, token }))} />}
       {!doing && view.account && plan?.about !== "site" && (
         <>
           {site?.state !== "current" && isPending(view) && <p className="text-muted-foreground">First add what your app uses, below.</p>}

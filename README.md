@@ -2,7 +2,7 @@
 
 Shape real apps. Keep every line.
 
-A desktop app for people who don't code. They describe an app, Claude builds it on their own Claude plan, and it takes
+A desktop app for people who don't code. They describe an app, Claude or Codex builds it on their own plan, and it takes
 shape in a live preview beside the chat. The code is a normal folder on their computer.
 
 ## Run it
@@ -24,14 +24,14 @@ Apps are saved in `~/Hewr`, Hewr's own state in `~/.hewr`. Set `HEWR_PROJECTS_DI
 ```
 apps/desktop    Electron: a window, and the server as a child process. Nothing else.
 apps/web        React UI. Talks only to the server, so a browser or a phone can run it too.
-apps/server     Node. Runs Claude, the previews, git and SQLite.
+apps/server     Node. Runs the AI tools, the previews, git and SQLite.
   runtime/      Runs inside the user's project: Vite plus the bridge to the preview.
   templates/    What every new app starts from.
 packages/contracts   Every type and schema that crosses the wire.
 ```
 
 One message, start to finish: `chat.send` → `chats.send` → `copies.ready` brings the chat's own copy up to date →
-`claude.runClaude` spawns the CLI → `translate` turns its output into plain-language steps → `hub` streams them to the UI
+`providers.choose` picks the AI tool → `claude.ts` or `codex.ts` runs it and turns its output into plain-language steps → `hub` streams them to the UI
 → `chats.join` makes the result part of the app.
 
 The server is written with [Effect](https://effect.website) 4, and both sides talk over Effect RPC, defined in
@@ -41,20 +41,23 @@ version 3. Import from `effect/Schema` by name in contracts: destructuring `Sche
 
 ## Rules that must hold
 
-- **The subscription is the user's.** We run their installed `claude`, which signs itself in. Never read, store or
+- **The subscription is the user's.** We run their installed `claude` or `codex`, which signs itself in. Never read, store or
   forward its credentials, and never pass on API keys found in the environment.
 - **Loopback and a token.** The server listens on 127.0.0.1 only, and every request presents the token, new at each launch.
-- **Claude stays inside the project.** File tools plus three pnpm commands; everything else is refused without asking.
+- **The AI stays inside the project.** Claude gets file tools plus a few pnpm commands. Codex gets a shell in a fence the
+  computer enforces (`fence` in `codex.ts`): this app only, no internet, no keys. On Windows it can still look at the user's
+  other files, because Codex won't run there otherwise, but not change them. Only `mayLeave` lets a command out. If the
+  fence isn't confirmed, nothing runs. The app itself is not fenced: the preview runs what was built, like any program.
 - **A closed window cancels only questions.** Effect RPC interrupts a request when its client goes away. Whatever changes
   something goes through `finish` in `router.ts`, so a reload cannot cut an install or a cloud change in half.
 - **Nothing is lost.** Going back adds a version on top. Putting an app away keeps everything; removing it from Hewr
   deletes the chats, keeps the folder, and is refused while the app may still have something online.
 - **What belongs to the app, and what to the person.** `id`, `name`, `instructions` and `model` describe the app and are
   what a team will share. Folder, port, pinned and put away are one person's, on one computer.
-  A chat and its Claude session belong to whoever started it. Keep new
+  A chat and its AI sessions belong to whoever started it. Keep new
   fields on the right side of that line (`Project` in contracts).
 - **Tables only move forward.** Add to `MIGRATIONS` in `db.ts`; never edit one that has shipped.
-- **Claude asks, Hewr acts.** Claude can edit `hewr.json`, the list of what an app needs. Only `parts.ts` and `site.ts` turn
+- **The AI asks, Hewr acts.** It can edit `hewr.json`, the list of what an app needs. Only `parts.ts` and `site.ts` turn
   that into changes, only after the user has read what they are and what they cost, and they apply exactly that plan.
 - **Data is never deleted by omission.** A database that drops off the list is kept until the user deletes it by name.
   `checkPlan` stops any plan that says otherwise. OpenTofu's `prevent_destroy` is not enough: it goes with the entry.
@@ -62,13 +65,27 @@ version 3. Import from `effect/Schema` by name in contracts: destructuring `Sche
 - **The renderer only displays.** Bounded pages of history, deltas batched every 40 ms, raw output only when opened.
 - **An app keeps its port.** Browser storage belongs to an address; a new port would look like lost data.
 
+## Claude, Codex, and the next one
+
+`providers.ts` is all the rest of Hewr knows about AI tools: how each stands, how to install it and sign in, and `run`, which
+gives the same events whichever tool it is. To add one: a file with those, a line in `ADAPTERS`, its name in contracts.
+
+- **Models** come from the tool itself and are written `codex:<model>`. A chat's choice beats the app's, which beats the one
+  for all apps. With none, whoever worked in the chat last carries on. A model no longer offered falls back to the default.
+- **Each tool has its own memory of a chat** (`sessions` in `db.ts`). One that comes back is told what was said since; one that
+  is new, or lost its memory, gets the whole chat in short (`recap` in `chats.ts`).
+- **On Windows**, Codex's fence needs the administrator's yes, once (`guard`). Hewr's own folder is closed to Codex by Windows
+  itself (`closeKeys`). If that fails, nothing runs.
+- **OpenAI allows this for local apps**, but not for commercial or hosted ones. Before charging for Hewr, that has to change
+  to their "Sign in with ChatGPT": https://learn.chatgpt.com/docs/app-server
+
 ## Many chats, one app
 
-An app has any number of chats, and Claude can work in all of them at once. Each works in a private copy: a git worktree
+An app has any number of chats, and the AI can work in all of them at once. Each works in a private copy: a git worktree
 in `~/Hewr/.chats/<chat>`, on no branch. The app itself is the folder in `~/Hewr/<app>`, and nobody edits that directly.
 
 ```
-finished work  →  wait for a turn  →  put it on top of the app as it is now  →  if others changed it too: Claude
+finished work  →  wait for a turn  →  put it on top of the app as it is now  →  if others changed it too: the AI
 settles clashes, and the app's own check must pass  →  only then does the app move forward, by one version
 ```
 
@@ -77,7 +94,7 @@ settles clashes, and the app's own check must pass  →  only then does the app 
 - **One message is one version, in a straight line.** So undoing a change (`git revert`) leaves later ones alone, and is
   refused when they were built on it. Going back in Versions is for the whole app.
 - **Work being joined is kept under `refs/hewr/<chat>`** until it is in, so a crash or a failure cannot lose it.
-- **An idle chat matches the app.** It is brought up to date when it is opened or used, and Claude is told what changed.
+- **An idle chat matches the app.** It is brought up to date when it is opened or used, and the AI is told what changed.
 - **The preview shows the copy of the chat on screen**, always at the app's one port, so what was typed into the app is
   the same in every chat.
 - The three most recent idle copies are kept; the rest are removed and come back in about a second.
@@ -133,13 +150,27 @@ API directly, because an app changes often and OpenTofu would add seconds and a 
   database's own `_hewr_steps`. One that was rewritten after it ran stops publishing; one that could lose something is
   marked as dangerous in the plan.
 
-`server.test.ts` and `chats.test.ts` run whole sessions over RPC with the stand-in Claude and Vite from `fake.ts`. `parts.test.ts`
+`server.test.ts` and `chats.test.ts` run whole sessions over RPC with the stand-in Claude, Codex and Vite from `fake.ts`. `codex.test.ts`
+runs the real Codex, if there is one, against the pretend OpenAI in `codex.fake.ts`. `parts.test.ts`
 runs the real OpenTofu against `cloudflare.fake.ts`, and `site.test.ts` the real Vite and Cloudflare's real runtime. To try the
 screen without an account:
 
 ```bash
 node apps/server/src/cloudflare.fake.ts
 HEWR_CLOUDFLARE_URL=http://127.0.0.1:4799 pnpm dev:web    # signing in, or any 20-letter key, works; the links it gives lead nowhere
+```
+
+## Windows
+
+`.github/workflows/windows.yml` runs the tests on Windows, builds the installer and installs it. The installer is kept with
+each run, under `hewr-windows`. It isn't signed, so Windows warns first: More info, then Run anyway. Pushing a tag
+like `v0.0.1` also puts it on the download page (Releases), if every test passed.
+
+`scripts/smoke.mjs` opens the finished app and builds something in it, with the real Codex and the pretend OpenAI. It is run
+by hand, for example after `pnpm package`:
+
+```bash
+node scripts/smoke.mjs apps/desktop/release/mac-arm64/Hewr.app/Contents/MacOS/Hewr
 ```
 
 ## Performance, measured
@@ -164,7 +195,7 @@ A preview nobody is looking at stops after a minute, and at most two run at once
    Making it public needs a logo and a domain of ours, and can't be undone. Until then others connect with a key
 4. Pasting pictures into the chat
 5. Signing, notarising, auto-update, an app icon
-6. Codex, then the phone companion
+6. The phone companion
 7. Teams: several people on one app. Needs accounts, a shared copy of the code and chats, an owner for each chat, and who
    changed what. Two people changing the app at once already works like two chats doing so
 8. Opening an existing app folder in Hewr, including one that was removed

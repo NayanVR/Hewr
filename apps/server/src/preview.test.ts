@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Effect, Fiber } from "effect";
 import type { Target } from "./preview.ts";
-import { fakeApp, freePort } from "./fake.ts";
+import { cleanUp, fakeApp, freePort } from "./fake.ts";
 
-const home = mkdtempSync(join(tmpdir(), "hewr-preview-"));
+const home = realpathSync.native(mkdtempSync(join(tmpdir(), "hewr-preview-"))); // Windows gives a shortened name.
 process.env.HEWR_DATA_DIR = join(home, "data");
 process.env.HEWR_PROJECTS_DIR = join(home, "apps");
 const preview = await import("./preview.ts");
@@ -19,7 +19,7 @@ const { exec, killAll } = await import("./proc.ts");
 afterEach(() => closePreview("app"));
 after(() => {
   killAll("SIGKILL");
-  rmSync(home, { recursive: true, force: true });
+  cleanUp(home);
 });
 
 async function newApp(): Promise<Target> {
@@ -77,6 +77,6 @@ test("interrupting a command stops the process, even one that ignores being aske
   await sleep(300);
   const began = Date.now();
   await Effect.runPromise(Fiber.interrupt(fiber));
-  assert.ok(Date.now() - began >= 2_500);
+  if (process.platform !== "win32") assert.ok(Date.now() - began >= 2_500); // Windows does not ask first.
   assert.throws(() => process.kill(Number(readFileSync(pidFile, "utf8")), 0));
 });

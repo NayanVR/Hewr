@@ -5,12 +5,12 @@ import { type KeyboardEvent, type PointerEvent, useCallback, useEffect, useRef, 
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { IconButton } from "@/components/icon-button.tsx";
 import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { api, attempt } from "./api.ts";
 import { AppSettings } from "./AppSettings.tsx";
 import { Chat } from "./Chat.tsx";
 import { Composer } from "./Composer.tsx";
+import { ModelSelect } from "./ModelSelect.tsx";
 import { Online } from "./Online.tsx";
 import { Preview } from "./Preview.tsx";
 import { Bar } from "./Sidebar.tsx";
@@ -19,12 +19,6 @@ import { Versions } from "./Versions.tsx";
 
 const readMessage = Schema.decodeUnknownOption(PreviewMessage);
 const WIDTH = { min: 320, max: 640, start: 400, key: "chat-width" };
-const MODELS = [
-  { value: null, label: "Usual Claude" },
-  { value: "opus", label: "Opus" },
-  { value: "sonnet", label: "Sonnet" },
-  { value: "haiku", label: "Haiku" },
-] as const;
 const clamp = (n: number) => Math.min(WIDTH.max, Math.max(WIDTH.min, n));
 
 export function Builder() {
@@ -172,21 +166,15 @@ export function Builder() {
                 >
                   <MousePointerClick /> <span className="@max-[340px]:hidden">{picking ? "Click a part of it" : "Point at something"}</span>
                 </Button>
-                <Select items={MODELS} value={chat?.model ?? null} disabled={!chat} onValueChange={(model) => void attempt(api("chat.update", { chat: id!, model }))}>
-                  <SelectTrigger
-                    aria-label="Which Claude works in this chat"
-                    className="rounded-full border-transparent text-muted-foreground hover:bg-muted dark:bg-transparent dark:hover:bg-muted"
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent side="top" align="start" alignItemWithTrigger={false}>
-                    {MODELS.map((model) => (
-                      <SelectItem key={model.label} value={model.value}>
-                        {model.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <ModelSelect
+                  aria-label="Who works in this chat"
+                  className="rounded-full border-transparent text-muted-foreground hover:bg-muted dark:bg-transparent dark:hover:bg-muted"
+                  side="top"
+                  unset="As usual"
+                  value={chat?.model ?? null}
+                  disabled={!chat}
+                  onChange={(model) => void attempt(api("chat.update", { chat: id!, model }))}
+                />
               </>
             }
           />
@@ -227,7 +215,7 @@ export function Builder() {
   );
 }
 
-/** Claude was stopped, or cut off. Nothing half done goes into the app unless the user says so. */
+/** The AI was stopped, or cut off. Nothing half done goes into the app unless the user says so. */
 function Unfinished({ chat }: { chat: string }) {
   return (
     <div role="status" className="mx-2.5 mb-2 rounded-xl border px-3.5 py-3 leading-relaxed">
@@ -241,7 +229,7 @@ function Unfinished({ chat }: { chat: string }) {
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>Throw this work away?</AlertDialogTitle>
-              <AlertDialogDescription>What Claude did since your last message is deleted for good. Your app stays as it is.</AlertDialogDescription>
+              <AlertDialogDescription>What was done since your last message is deleted for good. Your app stays as it is.</AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel>Keep it</AlertDialogCancel>

@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn, type SpawnOptions } from "node:child_process";
+import { rm } from "node:fs/promises";
 import { Effect } from "effect";
 
 const live = new Set<ChildProcess>();
@@ -56,3 +57,9 @@ export const exec = (cmd: string, args: string[], options: SpawnOptions = {}) =>
     child.once("close", (code) => resume(Effect.succeed({ code: code ?? -1, out })));
     return stopped(child); // Only used when interrupted.
   });
+
+/** Windows holds on to a folder for a moment after the programs in it have stopped. If it stays held, it is left behind. */
+export const removeFolder = (path: string) =>
+  Effect.tryPromise({ try: () => rm(path, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 }), catch: String }).pipe(
+    Effect.catch((error) => Effect.sync(() => console.warn(`Left behind: ${error}`))),
+  );

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { after } from "node:test";
@@ -11,15 +11,16 @@ import { Cause, Effect, Exit, Fiber, Layer, Scope, Stream } from "effect";
 import { Headers } from "effect/http";
 import { RpcClient, RpcMiddleware, RpcSerialization } from "effect/rpc";
 import { Socket } from "effect/socket";
-import { fakeApp, fakeClaude, freePort } from "./fake.ts";
+import { cleanUp, fakeApp, fakeClaude, fakeCodex, freePort } from "./fake.ts";
 
 /** A real server with a stand-in Claude, and windows that talk to it. Importing this starts one. */
 
-export const home = mkdtempSync(join(tmpdir(), "hewr-test-"));
+export const home = realpathSync.native(mkdtempSync(join(tmpdir(), "hewr-test-"))); // Windows gives a shortened name.
 process.env.HEWR_DATA_DIR = join(home, "data");
 process.env.HEWR_PROJECTS_DIR = join(home, "apps");
 process.env.ANTHROPIC_API_KEY = "sk-ant-from-the-shell";
 fakeClaude(join(home, "bin"));
+fakeCodex(join(home, "bin"));
 // A database from before apps had settings or many chats, which every test then runs on.
 mkdirSync(join(home, "data"));
 const old = new DatabaseSync(join(home, "data/hewr.db"));
@@ -32,7 +33,7 @@ old.close();
 process.env.PATH = join(home, "bin") + delimiter + process.env.PATH;
 export const git = await import("./git.ts");
 export const { childEnv } = await import("./env.ts");
-export const { chats, items: stored, projects } = await import("./db.ts");
+export const { chats, items: stored, projects, sessions } = await import("./db.ts");
 const { create: newChat } = await import("./chats.ts");
 const { killAll } = await import("./proc.ts");
 const { serve } = await import("./serve.ts");
@@ -43,7 +44,7 @@ export const server = await run(serve(TOKEN).pipe(Scope.provide(scope)));
 after(async () => {
   await run(Scope.close(scope, Exit.void));
   killAll("SIGKILL");
-  rmSync(home, { recursive: true, force: true });
+  cleanUp(home);
   setImmediate(() => process.exit()); // Previews linger for a minute after their last viewer.
 });
 

@@ -1,6 +1,6 @@
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const win = process.platform === "win32";
@@ -26,14 +26,11 @@ const fallbackDir = join(dataDir, "fallback-bin");
 function writeShims() {
   const shim = (dir: string, name: string, args: string[]) => {
     const quoted = [process.execPath, ...args].map((a) => `"${a}"`).join(" ");
-    const file = join(dir, win ? `${name}.cmd` : name);
-    writeFileSync(
-      file,
-      win
-        ? `@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n${quoted} %*\r\n`
-        : `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec ${quoted} "$@"\n`,
-    );
-    if (!win) chmodSync(file, 0o755);
+    if (win) writeFileSync(join(dir, `${name}.cmd`), `@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n${quoted} %*\r\n`);
+    // On Windows too: Claude works in Git's own shell there, which does not know .cmd files.
+    const file = join(dir, name);
+    writeFileSync(file, `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec ${quoted.replaceAll("\\", "/")} "$@"\n`);
+    chmodSync(file, 0o755);
   };
   if (pnpmEntry) shim(binDir, "pnpm", [pnpmEntry]);
   shim(fallbackDir, "node", []);
@@ -50,23 +47,30 @@ const searchPath = [
   binDir,
   process.env.PATH ?? "",
   join(homedir(), ".local", "bin"),
-  "/opt/homebrew/bin",
-  "/usr/local/bin",
+  // Where their installers put things. Added here because a program that is already running does not see a new PATH.
+  ...(win
+    ? [
+        join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "Programs", "OpenAI", "Codex", "bin"),
+        join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "cmd"),
+        join(process.env.APPDATA ?? join(homedir(), "AppData", "Roaming"), "npm"),
+      ]
+    : ["/opt/homebrew/bin", "/usr/local/bin"]),
   fallbackDir,
 ].join(delimiter);
 
 /**
- * Environment for everything we spawn. Inherited Anthropic/Claude variables are dropped on purpose: a stray
+ * Environment for everything we spawn. Inherited Anthropic and OpenAI variables are dropped on purpose: a stray
  * ANTHROPIC_API_KEY in someone's shell would silently bill their API account instead of using their plan. Cloud keys
  * and OpenTofu settings go too: only tofu.ts hands those out.
  */
 export function childEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (/^(ANTHROPIC_|CLAUDE|CLOUDFLARE_|TF_|HEWR_|ELECTRON_|NODE_OPTIONS$|NODE_CHANNEL_|PATH$)/i.test(key)) continue;
+    if (/^(ANTHROPIC_|CLAUDE|OPENAI_|CODEX_|CLOUDFLARE_|TF_|HEWR_|ELECTRON_|NODE_OPTIONS$|NODE_CHANNEL_|PATH$)/i.test(key)) continue;
     env[key] = value;
   }
-  if (process.env.CLAUDE_CONFIG_DIR) env.CLAUDE_CONFIG_DIR = process.env.CLAUDE_CONFIG_DIR;
+  // Where they keep their own sign-in, if the user moved it.
+  for (const home of ["CLAUDE_CONFIG_DIR", "CODEX_HOME"]) if (process.env[home]) env[home] = process.env[home];
   return { ...env, PATH: searchPath, ...extra };
 }
 
@@ -78,6 +82,18 @@ export function findBin(name: string): string | null {
     }
   }
   return null;
+}
+
+/**
+ * How to start a program: the file, and what goes before its arguments. On Windows, npm installs a `.cmd` that only starts
+ * a script. Node will not run those, and going through cmd.exe would mangle long arguments, so the script is run directly.
+ */
+export function findCommand(name: string): [string, ...string[]] | null {
+  const bin = findBin(name);
+  if (!bin?.toLowerCase().endsWith(".cmd")) return bin ? [bin] : null;
+  const script = /%(?:~dp0|dp0%)\\?([^"%]+\.[cm]?js)"/i.exec(readFileSync(bin, "utf8"))?.[1];
+  const file = script && join(dirname(bin), script);
+  return file && existsSync(file) ? [process.execPath, file] : null;
 }
 
 /** Run a script on our own runtime (Electron-as-Node when packaged, plain Node in tests). */

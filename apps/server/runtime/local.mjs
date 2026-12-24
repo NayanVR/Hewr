@@ -2,9 +2,12 @@
 import { readFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { createRequire } from "node:module";
-import { join, sep } from "node:path";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { bindingOf, bundleServer, compareSteps, hasServer, readSteps, RUNTIME, STEPS_DONE, STEPS_TABLE, stepSql } from "./server.mjs";
+
+/** Vite writes paths with /, and Windows with \\. */
+const slashes = (path) => path.replaceAll("\\", "/");
 
 const readNeeds = (root) => {
   try {
@@ -84,7 +87,10 @@ export function localServer({ vite, root, data, runtime, report }) {
   return {
     refresh,
     dispose: () => mf?.dispose(),
-    concerns: (file) => file.startsWith(join(root, "server") + sep) || file === join(root, "hewr.json") || sources.has(file.replaceAll(sep, "/")),
+    concerns: (changed) => {
+      const file = slashes(changed);
+      return file.startsWith(`${slashes(root)}/server/`) || file === `${slashes(root)}/hewr.json` || sources.has(file);
+    },
     /** The same paths that reach the server online. */
     async handle(req, res, next) {
       if (!req.url.startsWith("/api/") || !hasServer(root)) return next();

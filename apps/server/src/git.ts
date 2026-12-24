@@ -10,7 +10,7 @@ const git = (cwd: string, ...args: string[]) =>
   exec(
     "git",
     // The user's signing keys and hooks must never block or change an automatic save.
-    ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", ...args],
+    ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", "-c", "core.longpaths=true", ...args],
     {
       cwd,
       env: childEnv({

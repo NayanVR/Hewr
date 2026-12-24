@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Effect } from "effect";
-import { chats, connect, copyOf, follow, git, newProject, readIn, run } from "./harness.ts";
+import { chats, connect, copyOf, follow, git, newProject, readIn, run, sessions } from "./harness.ts";
 
 /** Two chats with their windows, as if someone looks at both. */
 async function twoChats(files?: Record<string, string>) {
@@ -126,11 +126,11 @@ test("a chat Claude no longer remembers goes on with a summary", async () => {
   const { path, window, one, first, send, done } = await twoChats();
   await send(first, "a blue page");
   await done(one);
-  chats.update(first, { session: "lost" });
+  sessions.set(first, "claude", "lost");
   await send(first, "make it red");
   await done(one, "version", 2);
-  assert.match(readIn(path, "made.txt"), /no longer have your memory[^]*Them: a blue page\nYou: Making it now[^]*make it red/);
-  assert.equal(chats.get(first)!.session, "s1");
+  assert.match(readIn(path, "made.txt"), /have no memory of this chat[^]*Them: a blue page\nYou: Making it now[^]*make it red/);
+  assert.equal(sessions.of(first)[0]!.session, "s1");
   await window.close();
 });
 
@@ -141,7 +141,7 @@ test("copies are cleaned up, except ones with work that is not in the app", asyn
     const chat = await run(window.api["chat.create"]({ id }));
     others.push(chat);
     await send(chat, `file:${n}.txt`);
-    await one.until("it to finish", () => chats.get(chat)!.session !== null && !chats.get(chat)!.unjoined);
+    await one.until("it to finish", () => sessions.of(chat).length > 0 && !chats.get(chat)!.unjoined);
     if (n === 0) {
       writeFileSync(join(copyOf(chat), "half.txt"), "half done");
       chats.update(chat, { unjoined: true });
@@ -151,5 +151,33 @@ test("copies are cleaned up, except ones with work that is not in the app", asyn
   await done(one);
   await one.until("the clean-up", () => !existsSync(copyOf(others[1]!)) && !existsSync(copyOf(others[2]!)));
   assert.deepEqual(others.map((chat) => existsSync(copyOf(chat))), [true, false, false, true, true]);
+  await window.close();
+});
+
+test("switching between Claude and Codex in one chat: each is told what it missed, and only that", async () => {
+  const window = await connect();
+  const { id, chat } = await newProject();
+  const view = follow(window, id, chat);
+  await view.until("the snapshot", () => view.events.length > 0);
+  const say = async (text: string, model: string) => {
+    await run(window.api["chat.update"]({ chat, model }));
+    const before = view.kinds().filter((kind) => kind === "version").length;
+    await run(window.api["chat.send"]({ chat, text }));
+    await view.until(text, () => view.kinds().filter((kind) => kind === "version").length > before && !view.isRunning());
+    return view.texts().at(-1)!;
+  };
+  await say("a shop for tea", "claude:opus");
+  const second = await say("make it blue", "codex:gpt-test");
+  assert.match(second, /no memory of this chat[^]*Them: a shop for tea\nYou: Making it now\)\n\nmake it blue$/);
+  assert.equal(await say("bigger", "codex:gpt-test"), "Codex got: bigger"); // It was there for all of it.
+  await say("and a cart", "claude:opus");
+  const last = await say("done", "codex:gpt-test");
+  assert.match(last, /went on without you[^]*Them: and a cart\nYou: Making it now\)/);
+  assert.doesNotMatch(last, /tea|bigger/);
+  assert.deepEqual(sessions.of(chat).map(({ provider, session }) => [provider, session]), [["codex", "t1"], ["claude", "s1"]]);
+  // With nothing chosen, the one that was at work carries on.
+  await run(window.api["chat.update"]({ chat, model: null }));
+  await run(window.api["chat.send"]({ chat, text: "again" }));
+  await view.until("Codex to answer", () => view.texts().at(-1) === "Codex got: again");
   await window.close();
 });

@@ -164,6 +164,9 @@ function begin(project: Target, entry: Entry): Running {
   return running;
 }
 
+/** Waits until nothing of a closed preview is left, for whoever needs its folder. */
+export const previewGone = (id: string) => Effect.void.pipe(entryOf(id).lock.withPermit, Effect.timeoutOption("10 seconds"), Effect.asVoid);
+
 /** Returns at once. The next preview waits until this one is really gone. */
 export function closePreview(id: string) {
   const entry = entryOf(id);

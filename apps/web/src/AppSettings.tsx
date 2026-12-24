@@ -8,14 +8,14 @@ import { api, attempt } from "./api.ts";
 import { Guidance } from "./Guidance.tsx";
 import { copyProject, goHome, updateProject, useApp } from "./store.ts";
 
-/** What an app is called, how Claude works on it, and what can be done with it as a whole. */
+/** What an app is called, how the AI works on it, and what can be done with it as a whole. */
 export function AppSettings() {
   const project = useApp((s) => s.open!.project);
   const change = (patch: Parameters<typeof updateProject>[1]) => void updateProject(project, patch);
 
   return (
     <div className="space-y-9">
-      <PageTitle title="Settings">Saved as you go. Claude follows them from your next message.</PageTitle>
+      <PageTitle title="Settings">Saved as you go. They count from your next message.</PageTitle>
 
       <FieldGroup>
         <Field>
@@ -38,7 +38,7 @@ export function AppSettings() {
       </FieldGroup>
 
       <Section title="Its folder">
-        <p className="leading-relaxed text-muted-foreground">Everything Claude writes is here, and it’s yours.</p>
+        <p className="leading-relaxed text-muted-foreground">Everything that’s made for you is here, and it’s yours.</p>
         <p className="selectable break-all text-muted-foreground">{project.path}</p>
         <Button variant="outline" className="mt-3" onClick={() => void attempt(api("projects.reveal", { id: project.id }))}>
           Show the folder

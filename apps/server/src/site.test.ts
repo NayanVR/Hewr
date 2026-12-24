@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
@@ -8,11 +8,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Effect } from "effect";
 import { fakeCloudflare } from "./cloudflare.fake.ts";
-import { freePort } from "./fake.ts";
+import { cleanUp, freePort } from "./fake.ts";
 
 // A real app made from the starter, built by the real Vite, with its server on Cloudflare's real runtime. Only the account
 // is pretend. The first run downloads that runtime, about 60 MB.
-const home = mkdtempSync(join(tmpdir(), "hewr-site-"));
+const home = realpathSync.native(mkdtempSync(join(tmpdir(), "hewr-site-"))); // Windows gives a shortened name.
 const data = join(home, "data");
 const cache = fileURLToPath(new URL("../../../node_modules/.cache/hewr-tools", import.meta.url));
 mkdirSync(data);
@@ -35,7 +35,7 @@ before(() => run(cloudflare.connect(KEY)));
 after(() => {
   fake.close();
   killAll("SIGKILL");
-  rmSync(home, { recursive: true, force: true, maxRetries: 3 });
+  cleanUp(home);
   setImmediate(() => process.exit());
 });
 
@@ -178,7 +178,8 @@ test("apps", { concurrency: true }, (t) => Promise.all([
     };
     const until = async (what: string, met: () => Promise<boolean>) => {
       for (let tries = 0; !(await met().catch(() => false)); tries++) {
-        assert.ok(tries < 300, `gave up waiting for: ${what}`);
+        assert.ok(tries < 1_200, // The first time, Cloudflare's runtime is downloaded meanwhile.
+          `gave up waiting for: ${what}`);
         await sleep(100);
       }
     };

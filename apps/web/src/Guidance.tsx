@@ -1,10 +1,10 @@
 import type { Settings } from "@hewr/contracts";
 import { useId } from "react";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { ModelSelect } from "./ModelSelect.tsx";
 
-/** How Claude should work, for every app or for one. Saved as people go; there is no button to forget. */
+/** How the AI should work, for every app or for one. Saved as people go; there is no button to forget. */
 export function Guidance({
   value,
   unset,
@@ -18,16 +18,10 @@ export function Guidance({
   onChange: (patch: Partial<Settings>) => void;
 }) {
   const id = useId();
-  const models = [
-    { value: null, label: unset },
-    { value: "opus", label: "Opus: the most capable, uses up your plan fastest" },
-    { value: "sonnet", label: "Sonnet: capable, and lighter on your plan" },
-    { value: "haiku", label: "Haiku: the quickest and lightest, for small changes" },
-  ] as const;
   return (
     <FieldGroup>
       <Field>
-        <FieldLabel htmlFor={`${id}-know`}>What Claude should always know</FieldLabel>
+        <FieldLabel htmlFor={`${id}-know`}>What it should always know</FieldLabel>
         <Textarea
           id={`${id}-know`}
           defaultValue={value.instructions}
@@ -41,19 +35,8 @@ export function Guidance({
         />
       </Field>
       <Field>
-        <FieldLabel htmlFor={`${id}-model`}>Which Claude does the work</FieldLabel>
-        <Select items={models} value={value.model} onValueChange={(model) => onChange({ model })}>
-          <SelectTrigger id={`${id}-model`} className="w-full data-placeholder:text-foreground">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent alignItemWithTrigger={false}>
-            {models.map((model) => (
-              <SelectItem key={model.label} value={model.value}>
-                {model.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <FieldLabel htmlFor={`${id}-model`}>Who does the work</FieldLabel>
+        <ModelSelect id={`${id}-model`} className="w-full data-placeholder:text-foreground" explain unset={unset} value={value.model} onChange={(model) => onChange({ model })} />
       </Field>
     </FieldGroup>
   );

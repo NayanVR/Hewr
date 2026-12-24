@@ -1,4 +1,5 @@
-import type { Settings, SetupStatus } from "@hewr/contracts";
+import { PROVIDERS, type ProviderStatus, type Settings, type SetupStatus } from "@hewr/contracts";
+import { Check } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -8,7 +9,7 @@ import { api, attempt } from "./api.ts";
 import { Guidance } from "./Guidance.tsx";
 import { isReady, refreshSetup, useApp } from "./store.ts";
 
-/** Gets Claude onto the computer and signed in, without a terminal. Shows only the next thing to do; after that, Hewr's settings. */
+/** Gets an AI tool onto the computer and signed in, without a terminal. After that, Hewr's settings. */
 export function Setup() {
   const open = useApp((s) => s.setupOpen);
   return (
@@ -24,25 +25,99 @@ function Steps() {
   const setup = useApp((s) => s.setup);
 
   if (!setup) return <Panel title="Checking your computer…" />;
-  if (setup.claude === "missing") return <Install />;
-  if (setup.claude === "signed-out") return <SignIn />;
-  if (!setup.git) return <Git />;
+  const ready = setup.providers.some(({ state }) => state === "ready");
+  if (ready && !setup.git) return <Git />;
   return (
     <>
-      <Panel title="Settings">
+      <Panel title={ready ? "Settings" : "Who should build your apps?"}>
         <p>
-          {setup.via === "api-key"
-            ? "You’re ready to build. Hewr is using your Anthropic API key, and Anthropic bills you for what you use."
-            : `You’re ready to build. Hewr is using your own Claude${planName(setup)} plan. There are no credits to buy, and your plan’s normal limits apply.`}
+          {ready
+            ? "You’re ready to build. There are no credits to buy from us, and your plan’s normal limits apply."
+            : "Pick one you already have. It works on your own plan, so there are no credits to buy from us. You can add the other later."}
         </p>
       </Panel>
-      <AllApps />
-      <div className="leading-relaxed text-muted-foreground">{setup.via === "api-key" ? <RemoveKey /> : <KeyForm />}</div>
+      <ul className="mt-5 divide-y rounded-xl border">
+        {setup.providers.map((provider) => (
+          <ProviderRow key={provider.id} provider={provider} main={!ready && provider === furthest(setup.providers)} />
+        ))}
+      </ul>
+      {ready && <AllApps />}
     </>
   );
 }
 
-const planName = ({ plan }: SetupStatus) => (plan ? ` ${plan[0]!.toUpperCase()}${plan.slice(1)}` : "");
+const ORDER = ["missing", "signed-out", "unguarded", "ready"] as const;
+/** The one with the least left to do, so that the window has one obvious button. None while all are equal. */
+function furthest(providers: readonly ProviderStatus[]) {
+  const best = Math.max(...providers.map(({ state }) => ORDER.indexOf(state)));
+  const [first, ...rest] = providers.filter(({ state }) => ORDER.indexOf(state) === best);
+  return rest.length ? undefined : first;
+}
+
+/** One AI tool: how it stands, and the next thing to do about it. */
+function ProviderRow({ provider, main }: { provider: ProviderStatus; main: boolean }) {
+  const { id, state, via } = provider;
+  const { name, plan } = PROVIDERS[id];
+  const [busy, setBusy] = useState(false);
+  const [waiting, setWaiting] = useState<{ url: string | null } | null>(null);
+  const signingIn = waiting !== null && state === "signed-out";
+
+  useEffect(() => {
+    if (!signingIn) return;
+    const timer = setInterval(refreshSetup, 2_000);
+    return () => clearInterval(timer);
+  }, [signingIn]);
+
+  const change = async (call: Promise<SetupStatus>) => {
+    setBusy(true);
+    const setup = await attempt(call);
+    if (setup) useApp.setState({ setup });
+    setBusy(false);
+  };
+  const kind = provider.plan ? ` ${provider.plan[0]!.toUpperCase()}${provider.plan.slice(1)}` : "";
+  const text = {
+    missing: busy ? "Getting it. This takes a minute or two." : `For people with a ${plan} plan. Not on this computer yet.`,
+    "signed-out": signingIn
+      ? "Finish on the page in your browser. This moves on by itself."
+      : `Your browser opens on ${name}’s own page. Hewr never sees your password.`,
+    unguarded: busy
+      ? "Waiting for Windows. Choose Yes when it asks."
+      : `Last step: Windows asks once if ${name} may set up a safe area. It stops ${name} from changing anything outside your apps.`,
+    ready: via === "api-key" ? "Ready, with your API key. You’re billed for what you use." : `Ready, on your ${plan}${kind} plan.`,
+  }[state];
+  const button = {
+    missing: { label: busy ? "Installing…" : "Install", go: () => void change(api("setup.install", { provider: id })) },
+    "signed-out": { label: signingIn ? "Start again" : "Sign in", go: async () => setWaiting((await attempt(api("setup.login", { provider: id }))) ?? null) },
+    unguarded: { label: busy ? "Waiting…" : "Allow", go: () => void change(api("setup.guard", { provider: id })) },
+    ready: null,
+  }[state];
+
+  return (
+    <li className="p-3.5 leading-relaxed">
+      <div className="flex items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <h3 className="font-medium">{name}</h3>
+          <p role="status" className="text-muted-foreground">
+            {text}
+          </p>
+          {signingIn && waiting.url && (
+            <a href={waiting.url} target="_blank" rel="noreferrer" className="underline underline-offset-3">
+              Browser didn’t open?
+            </a>
+          )}
+        </div>
+        {button ? (
+          <Button variant={main && !signingIn ? "default" : "outline"} aria-label={`${button.label} ${name}`} disabled={busy} onClick={button.go}>
+            {button.label}
+          </Button>
+        ) : (
+          <Check size={16} aria-hidden className="mt-1 shrink-0" />
+        )}
+      </div>
+      {id === "claude" && state !== "missing" && (via === "api-key" ? <RemoveKey /> : <KeyForm />)}
+    </li>
+  );
+}
 
 function AllApps() {
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -56,7 +131,7 @@ function AllApps() {
       <p className="mb-4 text-muted-foreground">Saved as you go. Each app can have its own settings too, and those win.</p>
       <Guidance
         value={settings}
-        unset="Let Claude decide"
+        unset="Decide for me"
         placeholder="Your business, the language to write in, the colours you like."
         onChange={(patch) => void attempt(api("settings.update", patch)).then((s) => s && setSettings(s))}
       />
@@ -70,64 +145,6 @@ function Panel({ title, children }: { title: string; children?: React.ReactNode 
       <DialogTitle className="mb-2 pr-8 text-xl leading-tight font-semibold tracking-tight">{title}</DialogTitle>
       <div className="leading-relaxed text-muted-foreground">{children}</div>
     </>
-  );
-}
-
-function Install() {
-  const [busy, setBusy] = useState(false);
-  return (
-    <Panel title="Add Claude to this computer">
-      <p>
-        Claude does the building. You use your own Claude plan, so there are no credits to buy from us. This gets it from
-        Anthropic and takes a minute or two.
-      </p>
-      <Button
-        className="mt-5"
-        disabled={busy}
-        onClick={async () => {
-          setBusy(true);
-          const setup = await attempt(api("setup.install", undefined));
-          if (setup) useApp.setState({ setup });
-          setBusy(false);
-        }}
-      >
-        {busy ? "Installing Claude…" : "Install Claude"}
-      </Button>
-    </Panel>
-  );
-}
-
-function SignIn() {
-  const [waiting, setWaiting] = useState<{ url: string | null } | null>(null);
-
-  useEffect(() => {
-    if (!waiting) return;
-    const timer = setInterval(refreshSetup, 2_000);
-    return () => clearInterval(timer);
-  }, [waiting]);
-
-  return (
-    <Panel title={waiting ? "Finish in your browser" : "Sign in to Claude"}>
-      <p>
-        {waiting
-          ? "Claude’s sign-in page is open in your browser. This window moves on by itself when you’re done."
-          : "Your browser opens on Claude’s own page. Hewr never sees your password."}
-      </p>
-      <div className="mt-5 flex items-center gap-3">
-        <Button
-          variant={waiting ? "outline" : "default"}
-          onClick={async () => setWaiting((await attempt(api("setup.login", undefined))) ?? null)}
-        >
-          {waiting ? "Start again" : "Sign in to Claude"}
-        </Button>
-        {waiting?.url && (
-          <a href={waiting.url} target="_blank" rel="noreferrer" className="text-foreground underline underline-offset-3">
-            Browser didn’t open?
-          </a>
-        )}
-      </div>
-      <KeyForm />
-    </Panel>
   );
 }
 
@@ -161,8 +178,8 @@ function KeyForm() {
   const [key, setKey] = useState("");
   const [bad, setBad] = useState(false);
   return (
-    <details className="mt-6">
-      <summary className="text-foreground">Use an API key instead</summary>
+    <details className="mt-2">
+      <summary className="text-muted-foreground">Use an API key instead</summary>
       <form
         className="mt-3"
         onSubmit={async (e) => {

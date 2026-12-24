@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { TOKEN_HEADER } from "@hewr/contracts";
 import { Cause, Effect, Exit, Fiber, Stream } from "effect";
-import { chats, childEnv, connect, follow, git, home, newProject, projects, readIn, run, server, stored, TOKEN } from "./harness.ts";
+import { chats, childEnv, connect, follow, git, home, newProject, projects, readIn, run, sessions, server, stored, TOKEN } from "./harness.ts";
 
 test("undo restores files, and can itself be undone", async () => {
   const cwd = mkdtempSync(join(home, "repo-"));
@@ -98,13 +98,16 @@ test("a message becomes text, a saved version, and a free project", async () => 
   assert.deepEqual(seen.texts(), ["Making it now"]);
   assert.equal(readFileSync(join(path, "made.txt"), "utf8"), "an app");
   assert.equal((await run(window.api["versions.list"]({ id })))[0]!.label, "an app");
-  assert.equal(chats.get(chat)!.session, "s1");
+  assert.equal(sessions.of(chat)[0]!.session, "s1");
   assert.equal(chats.get(chat)!.title, "App");
   // What was sent bit by bit is also what was stored.
   const stored = await run(window.api["chat.history"]({ chat, before: Number.MAX_SAFE_INTEGER }));
   assert.ok(stored.items.some((i) => i.kind === "text" && i.text === "Making it now"));
   await window.close();
 });
+
+/** Claude gets to finish up when it is stopped, except on Windows, where a program can only be ended. */
+const STOPPED = process.platform === "win32" ? "" : " (stopped)";
 
 test("stopped work stays out of the app, until the user says what to do with it", async () => {
   const { id, path, chat, copy } = await newProject();
@@ -116,7 +119,7 @@ test("stopped work stays out of the app, until the user says what to do with it"
     await seen.until("Claude at work", () => seen.texts().at(-1) === "Making it now" && existsSync(join(copy, "made.txt")) && readIn(copy, "made.txt") === text);
     await run(window.api["chat.stop"]({ chat }));
     await seen.until("the end", () => !seen.isRunning());
-    assert.equal(readIn(copy, "made.txt"), `${text} (stopped)`); // Claude got to finish up.
+    assert.equal(readIn(copy, "made.txt"), `${text}${STOPPED}`);
     assert.ok(chats.get(chat)!.unjoined);
   };
   await stopIt("slow app");
@@ -129,7 +132,7 @@ test("stopped work stays out of the app, until the user says what to do with it"
   await stopIt("slow again");
   await run(window.api["chat.join"]({ chat }));
   await seen.until("the version", () => seen.kinds().includes("version") && !seen.isRunning());
-  assert.equal(readIn(path, "made.txt"), "slow again (stopped)");
+  assert.equal(readIn(path, "made.txt"), `slow again${STOPPED}`);
   assert.equal((await run(window.api["versions.list"]({ id })))[0]!.label, "slow again");
   await window.close();
 });
@@ -166,8 +169,9 @@ test("an app can be forgotten while Claude is working on it", async () => {
   await run(window.api["projects.forget"]({ id }));
   assert.ok(!(await run(window.api["projects.list"]())).some((p) => p.id === id));
   // What was not finished can still be found in the folder, and nothing else is left behind.
-  assert.equal(execFileSync("git", ["show", `refs/hewr/${chat}:made.txt`], { cwd: path, encoding: "utf8" }), "slow app (stopped)");
+  assert.equal(execFileSync("git", ["show", `refs/hewr/${chat}:made.txt`], { cwd: path, encoding: "utf8" }), `slow app${STOPPED}`);
   assert.equal(execFileSync("git", ["worktree", "list"], { cwd: path, encoding: "utf8" }).trim().split("\n").length, 1);
+  assert.deepEqual(existsSync(copy) ? readdirSync(copy, { recursive: true }).slice(0, 40) : [], []);
   assert.ok(!existsSync(copy));
   await window.close();
 });
@@ -181,7 +185,7 @@ test("closing the window does not cut a change in half", async () => {
   await sleep(100);
   assert.ok(projects.get(id));
   await window.close();
-  await sleep(1_000);
+  for (let waited = 0; projects.get(id) && waited < 15_000; waited += 50) await sleep(50);
   assert.equal(projects.get(id), undefined);
 });
 
@@ -194,7 +198,7 @@ test("apps from an older Hewr keep everything", () => {
   const [chat, ...none] = chats.of("old");
   assert.equal(none.length, 0);
   assert.match(chat!.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/);
-  assert.deepEqual([chat!.title, chat!.session, chat!.unjoined, chat!.updatedAt], ["the first wish", "s0", false, 5]);
+  assert.deepEqual([chat!.title, sessions.of(chat!.id)[0]!.session, chat!.unjoined, chat!.updatedAt], ["the first wish", "s0", false, 5]);
   assert.deepEqual(stored.page(chat!.id).items, [
     { id: 7, kind: "user", text: "the first wish" },
     { id: 9, kind: "step", action: "run", label: "Checking", state: "stopped" },
@@ -220,9 +224,9 @@ test("settings reach Claude, and an app's own come first", async () => {
   assert.equal(plain.model, null);
   assert.doesNotMatch(plain.prompt, /this person wants/);
 
-  await run(window.api["settings.update"]({ instructions: "Write in Gujarati", model: "haiku" }));
+  await run(window.api["settings.update"]({ instructions: "Write in Gujarati", model: "claude:haiku" }));
   assert.equal((await argsFor("two")).model, "haiku");
-  await run(window.api["projects.update"]({ id, instructions: "Prices in rupees", model: "opus" }));
+  await run(window.api["projects.update"]({ id, instructions: "Prices in rupees", model: "claude:opus" }));
   await run(window.api["projects.update"]({ id, name: "Tiffin", archived: true })); // Leaves the rest alone.
   const both = await argsFor("three");
   assert.equal(both.model, "opus");

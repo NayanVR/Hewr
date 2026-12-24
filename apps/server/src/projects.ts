@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, rmSync } from "node:fs";
+import { cpSync, existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { Refused } from "@hewr/contracts";
 import { Effect } from "effect";
@@ -11,7 +11,8 @@ import * as git from "./git.ts";
 import { post } from "./hub.ts";
 import { nameFrom } from "./name.ts";
 import { mayBeOnline } from "./parts.ts";
-import { closePreview, previewData } from "./preview.ts";
+import { removeFolder } from "./proc.ts";
+import { previewData } from "./preview.ts";
 
 export function change(project: ProjectRow, patch: ProjectPatch) {
   projects.update(project, patch);
@@ -82,7 +83,7 @@ export const undo = Effect.fnUntraced(function* (project: ProjectRow, chat: Chat
   const label = yield* git.labelOf(project.path, sha);
   const saved = yield* git.revert(project.path, sha, `Undid: ${label}`).pipe(copies.appLock(project.id).withPermit);
   if (!saved) {
-    return yield* new Refused({ message: "Later changes build on this one, so it can’t be undone by itself. Ask Claude to take it out, or go back in Versions." });
+    return yield* new Refused({ message: "Later changes build on this one, so it can’t be undone by itself. Ask in the chat to have it taken out, or go back in Versions." });
   }
   post(chat.id, { kind: "restored", label, undid: sha });
   yield* work.refresh(project);
@@ -94,8 +95,8 @@ export const forget = Effect.fnUntraced(function* (project: ProjectRow) {
     return yield* new Refused({ message: "This app may still have something in your Cloudflare account. Take it offline and delete what it uses first, or put the app away instead." });
   }
   yield* work.stopAll(project.id); // They still have things to say about this app.
-  closePreview(project.id);
+  yield* work.hide(project.id);
   yield* copies.removeAll(project);
   projects.remove(project.id);
-  rmSync(previewData(project.id), { recursive: true, force: true, maxRetries: 3 });
+  yield* removeFolder(previewData(project.id));
 });

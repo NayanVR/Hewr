@@ -1,11 +1,12 @@
 import { Api, Refused } from "@hewr/contracts";
 import { Effect, Fiber, Stream } from "effect";
 import * as work from "./chats.ts";
-import * as claude from "./claude.ts";
+import { setApiKey } from "./claude.ts";
 import { chats, items, projects, settings } from "./db.ts";
 import * as git from "./git.ts";
 import { listen } from "./hub.ts";
 import * as parts from "./parts.ts";
+import * as providers from "./providers.ts";
 import { previewState, watch } from "./preview.ts";
 import { exec } from "./proc.ts";
 import * as apps from "./projects.ts";
@@ -35,10 +36,11 @@ const orBug = <A>(change: Effect.Effect<A, Refused | git.GitFailed>) => Effect.c
 const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
 
 export const handlers = Api.toLayer({
-  "setup.status": () => claude.status,
-  "setup.install": () => finish(claude.install.pipe(Effect.andThen(claude.status))),
-  "setup.login": () => finish(claude.login),
-  "setup.setApiKey": ({ key }) => Effect.sync(() => claude.setApiKey(key)).pipe(Effect.andThen(claude.status)),
+  "setup.status": () => providers.status,
+  "setup.install": ({ provider }) => finish(providers.install(provider).pipe(Effect.andThen(providers.status))),
+  "setup.guard": ({ provider }) => finish(providers.guard(provider).pipe(Effect.andThen(providers.status))),
+  "setup.login": ({ provider }) => finish(providers.login(provider)),
+  "setup.setApiKey": ({ key }) => Effect.sync(() => setApiKey(key)).pipe(Effect.andThen(providers.status)),
   "setup.installGit": () =>
     finish(
       process.platform === "darwin"

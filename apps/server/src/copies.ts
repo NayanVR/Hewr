@@ -6,11 +6,11 @@ import { chats, type ChatRow, type ProjectRow } from "./db.ts";
 import { nodeEnv, pnpmPath, projectsDir } from "./env.ts";
 import * as git from "./git.ts";
 import { installPackages } from "./preview.ts";
-import { exec } from "./proc.ts";
+import { exec, removeFolder } from "./proc.ts";
 
 /**
  * Every chat works in its own copy of the app, so chats never trip over each other. A copy lives beside the apps, where
- * Claude may work, and always at the same place: Claude keeps its memory of a chat by folder.
+ * the AI may work, and always at the same place: Claude keeps its memory of a chat by folder.
  */
 const pathOf = (chat: string) => join(projectsDir, ".chats", chat);
 
@@ -38,7 +38,7 @@ export const install = Effect.fnUntraced(function* (cwd: string, before: () => v
 
 /**
  * The chat's copy, ready to work in or look at. It matches the app, except when the chat has work that is not part of
- * the app yet: that is left as it was. `busy` is asked once it is this one's turn; a copy Claude is working in is not touched.
+ * the app yet: that is left as it was. `busy` is asked once it is this one's turn; a copy the AI is working in is not touched.
  */
 export const ready = (project: ProjectRow, chat: string, busy: () => boolean, onInstall?: () => void) =>
   Effect.gen(function* () {
@@ -77,7 +77,7 @@ const remove = Effect.fnUntraced(function* (project: ProjectRow, chat: string) {
   const cwd = pathOf(chat);
   if (!existsSync(cwd)) return;
   yield* git.removeCopy(project.path, cwd);
-  rmSync(cwd, { recursive: true, force: true, maxRetries: 3 });
+  yield* removeFolder(cwd);
 });
 
 /** The app leaves Hewr. Unfinished work stays findable in the app's own folder, under `refs/hewr`. */
