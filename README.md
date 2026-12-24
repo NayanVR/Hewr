@@ -102,8 +102,9 @@ settles clashes, and the app's own check must pass  →  only then does the app 
 ## Finding your way around
 
 The sidebar has one panel for home and one for each app; swiping sideways or the coloured tiles at the bottom switch
-between them. A panel has the app's pages (Build, Online, Versions, Settings) and its chats. Swiping is the browser's own
-scroll snapping, so it follows the fingers without any code of ours; `Sidebar.tsx` opens the app where it comes to rest.
+between them. A panel has the app's pages (Build, Online, Versions, Settings) and its chats. `swipe.ts`
+reads the swipe: one flick turns one page, at once, and the trackpad's glide afterwards is ignored. The browser's own scroll
+snapping did neither: it waited a second for the glide to end, and could be carried two pages on.
 Below 1100 px the sidebar is a drawer. Build stays mounted behind the other pages, so the preview keeps its state.
 
 ## How it looks

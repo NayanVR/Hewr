@@ -9,7 +9,7 @@
     "start": "pnpm --filter @hewr/desktop start",
     "package": "pnpm --filter @hewr/desktop package",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test apps/server/src/*.test.ts",
+    "test": "node --test apps/*/src/*.test.ts",
     "budget": "node scripts/bundle-budget.mjs",
     "check": "pnpm typecheck && pnpm test && pnpm build && pnpm budget"
   },

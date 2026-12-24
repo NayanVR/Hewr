@@ -1,7 +1,7 @@
 import type { ListedProject } from "@hewr/contracts";
 import { cn } from "cn";
 import { Globe, Hammer, History, House, type LucideIcon, PanelLeft, Plus, Settings2 } from "lucide-react";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AppTile } from "@/components/app-tile.tsx";
 import { IconButton } from "@/components/icon-button.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -9,6 +9,7 @@ import { Chats } from "./Chats.tsx";
 import { Mark } from "./Mark.tsx";
 import { needsAttention } from "./Parts.tsx";
 import { goHome, hasNews, hueOf, isReady, openProject, type Page, useApp, workingIn } from "./store.ts";
+import { still, swipe } from "./swipe.ts";
 
 const PAGES: readonly [Page, string, LucideIcon][] = [
   ["build", "Build", Hammer],
@@ -19,8 +20,8 @@ const PAGES: readonly [Page, string, LucideIcon][] = [
 const close = () => useApp.setState({ drawer: false });
 
 /**
- * One panel for home and one for each app, side by side. Swiping is the browser's own scrolling and snapping, so it
- * follows the fingers; the app opens once a panel has come to rest. In a narrow window it is a drawer.
+ * One panel for home and one for each app, side by side. A swipe (`swipe.ts`) moves them with the fingers and turns to the
+ * next as soon as it is meant; the app opens while the panels slide. In a narrow window it is a drawer.
  */
 export function Sidebar() {
   const projects = useApp((s) => s.projects);
@@ -31,23 +32,88 @@ export function Sidebar() {
     [projects, current],
   );
   const at = apps.findIndex((p) => p.id === current) + 1;
-  /** The panel nearest to rest, which during a swipe is not yet the one that is open. */
+  /** The panel being turned to, which for a moment is not yet the one that is open. */
   const [near, setNear] = useState(at);
   const pager = useRef<HTMLDivElement>(null);
-  /** Only a person's scrolling opens an app; scrolling that follows from opening one must not. */
-  const byHand = useRef(false);
-  const shown = useRef({ at, current });
+  const track = useRef<HTMLDivElement>(null);
+  const opening = useRef(0);
+  const shown = useRef(current);
 
-  const turnTo = (index: number, behavior: ScrollBehavior) => {
-    byHand.current = false;
-    pager.current!.scrollTo({ left: index * pager.current!.clientWidth, behavior });
-  };
   useLayoutEffect(() => {
-    const smooth = shown.current.current !== current && !matchMedia("(prefers-reduced-motion: reduce)").matches;
-    shown.current = { at, current };
+    // The same app in another place, because the list changed: nothing to slide to.
+    if (shown.current === current) track.current!.getAnimations().forEach((slide) => slide.finish());
+    shown.current = current;
+    clearTimeout(opening.current);
     setNear(at);
-    turnTo(at, smooth ? "smooth" : "instant");
   }, [at, current]);
+
+  const turn = (index: number) => {
+    setNear(index);
+    clearTimeout(opening.current);
+    // The slide starts first and then runs by itself, so that opening the app cannot hold it up.
+    requestAnimationFrame(() => {
+      clearTimeout(opening.current);
+      opening.current = window.setTimeout(() => {
+        if (index === at) return;
+        // Settings are saved on leaving a field, and swiping away does not leave it.
+        (document.activeElement as HTMLElement | null)?.blur();
+        if (index === 0) goHome();
+        else openProject(apps[index - 1]!);
+      });
+    });
+  };
+
+  const swiped = useRef(still);
+  const letGo = useRef(0);
+  /** Lets the panels go: they slide to where they belong. */
+  const settle = () => {
+    track.current!.style.removeProperty("transition-property");
+    track.current!.style.translate = "0";
+  };
+  const pull = useEffectEvent((dx: number, time: number) => {
+    const { state, turn: by } = swipe(swiped.current, dx, time);
+    swiped.current = state;
+    const next = near + by;
+    clearTimeout(letGo.current);
+    if (by !== 0 || state.way !== 0) {
+      settle();
+      if (by !== 0 && next >= 0 && next <= apps.length) turn(next);
+      return;
+    }
+    // Past the last one there is nothing: it gives a little.
+    const beyond = (state.pull < 0 && near === 0) || (state.pull > 0 && near === apps.length);
+    track.current!.style.transitionProperty = "transform";
+    track.current!.style.translate = `${-state.pull / (beyond ? 3 : 1)}px`;
+    letGo.current = window.setTimeout(settle, 120);
+  });
+  useEffect(() => {
+    const el = pager.current!;
+    let x = 0;
+    const wheel = (e: WheelEvent) => {
+      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+      e.preventDefault();
+      pull(e.deltaX, e.timeStamp);
+    };
+    const down = (e: TouchEvent) => {
+      x = e.touches[0]!.clientX;
+      swiped.current = still;
+    };
+    const move = (e: TouchEvent) => {
+      // A finger that is still down has had its turn.
+      if (swiped.current.way !== 0) return;
+      const to = e.touches[0]!.clientX;
+      pull(x - to, e.timeStamp);
+      x = to;
+    };
+    el.addEventListener("wheel", wheel, { passive: false });
+    el.addEventListener("touchstart", down, { passive: true });
+    el.addEventListener("touchmove", move, { passive: true });
+    return () => {
+      el.removeEventListener("wheel", wheel);
+      el.removeEventListener("touchstart", down);
+      el.removeEventListener("touchmove", move);
+    };
+  }, []);
 
   // The window takes the colour of the app being swiped to, as soon as most of it is in view.
   const order = apps[near - 1]?.order;
@@ -64,9 +130,6 @@ export function Sidebar() {
     return () => window.removeEventListener("keydown", escape);
   }, [drawer]);
 
-  const resting = () => Math.min(apps.length, Math.round(pager.current!.scrollLeft / pager.current!.clientWidth));
-  const hand = () => void (byHand.current = true);
-
   return (
     <>
       {drawer && <div aria-hidden className="fixed inset-0 z-30 bg-black/25 min-[1100px]:hidden" onClick={close} />}
@@ -80,33 +143,22 @@ export function Sidebar() {
         onClick={(e) => (e.target as Element).closest("[data-go]") && close()}
       >
         <div className="drag h-12 shrink-0" />
-        <div
-          ref={pager}
-          className="flex min-h-0 flex-1 snap-x snap-mandatory overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none]"
-          onWheel={hand}
-          onTouchMove={hand}
-          onKeyDown={hand}
-          onScroll={() => byHand.current && setNear(resting())}
-          onScrollEnd={() => {
-            if (!byHand.current) return;
-            byHand.current = false;
-            const index = resting();
-            if (index === at) return;
-            // Settings are saved on leaving a field, and swiping away does not leave it.
-            (document.activeElement as HTMLElement | null)?.blur();
-            if (index === 0) goHome();
-            else openProject(apps[index - 1]!);
-          }}
-        >
-          <Panel open={at === 0} name="Hewr" icon={<Mark size={16} />}>
-            <HomeItems />
-          </Panel>
-          {apps.map((project, index) => (
-            <Panel key={project.id} open={index + 1 === at} name={project.name}>
-              {/* Only what can come into view, so that many apps cost nothing. */}
-              {Math.abs(index + 1 - near) <= 1 && <AppItems project={project} />}
+        <div ref={pager} className="min-h-0 flex-1 touch-pan-y overflow-clip">
+          <div
+            ref={track}
+            className="flex h-full transition-[transform,translate] duration-300 ease-[cubic-bezier(0.2,0.9,0.25,1)]"
+            style={{ transform: `translateX(${near * -100}%)` }}
+          >
+            <Panel open={at === 0} name="Hewr" icon={<Mark size={16} />}>
+              <HomeItems />
             </Panel>
-          ))}
+            {apps.map((project, index) => (
+              <Panel key={project.id} open={index + 1 === at} name={project.name}>
+                {/* Only what can come into view, so that many apps cost nothing. */}
+                {Math.abs(index + 1 - near) <= 1 && <AppItems project={project} />}
+              </Panel>
+            ))}
+          </div>
         </div>
         <nav aria-label="Switch app" className="flex shrink-0 items-center gap-0.5 p-2">
           <IconButton label="Home" side="top" className={cn("hover:bg-sidebar-hover", near === 0 && "bg-sidebar-accent")} aria-current={near === 0 || undefined} onClick={goHome}>
@@ -127,7 +179,7 @@ export function Sidebar() {
 }
 
 const Panel = ({ open, name, icon, children }: { open: boolean; name: string; icon?: ReactNode; children: ReactNode }) => (
-  <div inert={!open} className="w-full shrink-0 snap-start snap-always overflow-y-auto px-2 pb-2 [scrollbar-width:none]">
+  <div inert={!open} className="w-full shrink-0 overflow-y-auto px-2 pb-2 [scrollbar-width:none]">
     <h2 className="flex items-center gap-2 px-2 pb-3 text-base font-semibold tracking-tight">
       {icon}
       <span className="truncate">{name}</span>
