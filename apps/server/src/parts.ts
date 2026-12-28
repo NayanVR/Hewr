@@ -7,6 +7,7 @@ import * as cloudflare from "./cloudflare.ts";
 import { dataDir } from "./env.ts";
 import { idOf, KEY, keyOf, kindOf, type Need, nameOf, readNeeds } from "./needs.ts";
 import { explain, Problem, toProblem } from "./problem.ts";
+import * as services from "./services.ts";
 import * as signin from "./signin.ts";
 import * as site from "./site.ts";
 import { CONFIG, prepareTools, tofu, toolsReady, writeLock } from "./tofu.ts";
@@ -177,15 +178,18 @@ export const status = Effect.fnUntraced(function* (project: Target, earlier: Par
   let recorded: Recorded = new Map();
   let cloud: Map<string, string> | null = null;
   let online: site.Online | null | undefined;
+  let using: PartsView["services"] = [];
   yield* Effect.gen(function* () {
     recorded = readRecord(project) ?? recorded;
     needs = yield* readNeeds(project.path);
+    using = yield* services.view(project, null, site.recorded(project) ? undefined : null);
     // An app that needs nothing costs nothing: no request is made for it.
     if (!cloudflare.connection() || !(needs.size || existsSync(folder(project)))) return;
     const connection = yield* cloudflare.current;
     if (connection) {
       yield* sameAccount(project, recorded, connection);
       [cloud, online] = yield* everything(project, connection);
+      if (using.length) using = yield* services.view(project, connection, online);
     }
   }).pipe(
     Effect.catchCause((cause) =>
@@ -194,7 +198,7 @@ export const status = Effect.fnUntraced(function* (project: Target, earlier: Par
       }),
     ),
   );
-  const view: PartsView = { account: cloudflare.connection()?.name ?? null, toolsReady: toolsReady(), parts: partsOf(needs, recorded, cloud, online), site: yield* site.view(project, online), plan: null, problem };
+  const view: PartsView = { account: cloudflare.connection()?.name ?? null, toolsReady: toolsReady(), parts: partsOf(needs, recorded, cloud, online), services: using, site: yield* site.view(project, online), plan: null, problem };
   return view;
 });
 
@@ -341,10 +345,11 @@ export const planSite = (project: Target, offline: boolean) =>
       const [cloud, online] = yield* everything(project, connection);
       if (offline) {
         if (!online) return yield* new Problem("Your app is not online.");
+        const keys = yield* cloudflare.secrets(connection, online.script);
         const change = {
           id: "site",
           title: "Take your app offline",
-          effect: "The link stops working for everyone. What people saved in it is kept, and you can put it online again.",
+          effect: `The link stops working for everyone. What people saved in it is kept, and you can put it online again.${keys.length ? " Services like WhatsApp then have to be connected again." : ""}`,
           cost: "Nothing more to pay for the app itself.",
           danger: true,
         };
@@ -374,6 +379,28 @@ export const apply = (project: Target, planId: string) =>
       return null;
     }),
   );
+
+type Where = services.Place["where"];
+/** Give the app the keys of a service, or take them away. Works at once, also for the version that is online. */
+const change = (project: Target, where: Where, work: (place: services.Place) => Effect.Effect<string, Problem>) =>
+  exclusive(
+    project,
+    Effect.gen(function* () {
+      if (where === "preview") yield* work({ where });
+      else {
+        const connection = yield* cloudflare.current;
+        if (!connection) return yield* new Problem("Connect your Cloudflare account first.");
+        yield* sameAccount(project, readRecord(project) ?? new Map(), connection);
+        const online = yield* site.find(project, connection);
+        if (!online) return yield* new Problem("Put your app online first, then connect this.");
+        log(project, yield* work({ where, connection, script: online.script }));
+      }
+      return null;
+    }),
+  );
+export const connectService = (project: Target, key: string, where: Where, values: { readonly [name: string]: string }) =>
+  change(project, where, (place) => services.connect(project, key, values, place));
+export const disconnectService = (project: Target, key: string, where: Where) => change(project, where, (place) => services.disconnect(project, key, place));
 
 /** Connecting may show another account's name, so the answer is a fresh look. */
 export const connect = (project: Target, token: string) =>

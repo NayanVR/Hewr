@@ -7,7 +7,7 @@ import { localServer } from "./local.mjs";
 import { hasServer, loadVite } from "./server.mjs";
 
 const root = process.cwd();
-const [, , port, data] = process.argv;
+const [, , port, data, keys] = process.argv;
 const vite = await loadVite(root);
 
 // Prepared up front. Found later, a package makes Vite rebuild React mid-session, and the app crashes until it reloads.
@@ -41,7 +41,7 @@ const server = await vite.createServer({
       configureServer({ middlewares, watcher, ws }) {
         void local?.dispose(); // Vite starts over when its own settings change.
         const report = (message) => ws.send({ type: "error", err: { message, stack: "" } });
-        local = localServer({ vite, root, data, runtime, report });
+        local = localServer({ vite, root, data, keys, runtime, report });
         middlewares.use(local.handle);
         let soon;
         watcher.on("all", (_event, file) => {

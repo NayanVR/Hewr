@@ -33,6 +33,10 @@ const finish = <A, E>(change: Effect.Effect<A, E>) =>
 
 const orBug = <A>(change: Effect.Effect<A, Refused | git.GitFailed>) => Effect.catchTag(change, "GitFailed", Effect.die);
 
+/** The preview reads its keys when it starts. */
+const retry = (project: Parameters<typeof work.reshow>[0], where: "online" | "preview") =>
+  where === "preview" ? Effect.forkDetach(work.reshow(project)) : Effect.void;
+
 const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
 
 export const handlers = Api.toLayer({
@@ -127,6 +131,11 @@ export const handlers = Api.toLayer({
   "parts.connect": ({ id, token }) => load(id).pipe(Effect.flatMap((project) => finish(parts.connect(project, token)))),
   "parts.signIn": ({ id }) => load(id).pipe(Effect.flatMap((project) => finish(parts.signIn(project, (url) => Effect.runFork(exec(opener, [url])))))),
   "parts.disconnect": ({ id }) => load(id).pipe(Effect.flatMap((project) => parts.disconnect(project))),
+
+  "services.connect": ({ id, service, where, values }) =>
+    load(id).pipe(Effect.flatMap((project) => finish(parts.connectService(project, service, where, values).pipe(Effect.tap(() => retry(project, where)))))),
+  "services.disconnect": ({ id, service, where }) =>
+    load(id).pipe(Effect.flatMap((project) => finish(parts.disconnectService(project, service, where).pipe(Effect.tap(() => retry(project, where)))))),
 
   "preview.restart": ({ id }) => load(id).pipe(Effect.flatMap((project) => finish(work.reshow(project)))),
 });

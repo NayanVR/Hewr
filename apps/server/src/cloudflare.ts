@@ -240,6 +240,15 @@ export const makePublic = Effect.fnUntraced(function* (to: Connection, script: s
   return `https://${script}.${subdomain}.workers.dev`;
 });
 
+/** The names of the keys kept with an app. Cloudflare never gives back what is in them. */
+export const secrets = (to: Connection, script: string) =>
+  Effect.flatMap(inAccount(to, `/workers/scripts/${script}/secrets`), (all) =>
+    Array.isArray(all) ? Effect.succeed(all.map(({ name }) => String(name))) : Effect.fail(new Problem(ODD, "/secrets: no list")),
+  );
+export const putSecret = (to: Connection, script: string, name: string, text: string) =>
+  inAccount(to, `/workers/scripts/${script}/secrets`, { method: "PUT", body: { name, text, type: "secret_text" }, seconds: 30 });
+export const deleteSecret = (to: Connection, script: string, name: string) => inAccount(to, `/workers/scripts/${script}/secrets/${name}`, { method: "DELETE" });
+
 export const query = (to: Connection, database: string, sql: string) =>
   Effect.map(inAccount(to, `/d1/database/${database}/query`, { method: "POST", body: { sql }, seconds: 60 }), (results) => (results?.[0]?.results ?? []) as any[]);
 

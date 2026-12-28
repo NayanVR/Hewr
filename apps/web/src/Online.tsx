@@ -5,6 +5,7 @@ import { cn } from "cn";
 import { api, attempt } from "./api.ts";
 import { ago } from "./Home.tsx";
 import { Connect, Doing, History, isPending, Parts, Review, Trouble, useWork, type Work } from "./Parts.tsx";
+import { Services } from "./Services.tsx";
 import { useApp } from "./store.ts";
 
 /** Cloudflare gives a new address its certificate only after the app is there; until then browsers show a security error. */
@@ -27,6 +28,11 @@ export function Online() {
       <Section title="What your app uses">
         {view && view.parts.length > 0 ? <Parts view={view} work={work} /> : <p className="text-muted-foreground">{view ? "Nothing yet." : "Looking…"}</p>}
       </Section>
+      {view && view.services.length > 0 && (
+        <Section title="Services it works with">
+          <Services view={view} work={work} />
+        </Section>
+      )}
       <Section title="What people type into it">
         <p className="text-muted-foreground">
           {shares

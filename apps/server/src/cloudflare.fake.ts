@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
  * Looser than the real one on purpose: it allows two things with the same name, so making duplicates is caught.
  */
 export type FakeThing = Record<string, unknown> & { name: string };
-export type FakeScript = { id: string; tags: string[]; modified_on: string; metadata: any; code: string | null; files: Record<string, string>; public: boolean };
+export type FakeScript = { id: string; tags: string[]; modified_on: string; metadata: any; code: string | null; files: Record<string, string>; public: boolean; secrets: Record<string, string> };
 export const ACCOUNT = "0123456789abcdef0123456789abcdef";
 
 export async function fakeCloudflare(port = 0) {
@@ -105,6 +105,13 @@ export async function fakeCloudflare(port = 0) {
         const jwt = Buffer.from(JSON.stringify({ manifest, done: missing.length === 0 })).toString("base64");
         return ok({ jwt, buckets: missing.length ? [missing] : [] });
       }
+      if (rest?.startsWith("/secrets")) {
+        const secrets = scripts.get(id)?.secrets;
+        if (!secrets) return fail(404, 10007, "This Worker does not exist on your account.");
+        if (request.method === "PUT") secrets[JSON.parse(raw).name] = JSON.parse(raw).text;
+        if (request.method === "DELETE") delete secrets[rest.split("/")[2]!];
+        return ok(request.method === "GET" ? Object.keys(secrets).map((name) => ({ name, type: "secret_text" })) : null);
+      }
       if (request.method === "PUT") {
         const sent = await form();
         const metadata = JSON.parse(await (sent.get("metadata") as File).text());
@@ -112,7 +119,7 @@ export async function fakeCloudflare(port = 0) {
         if (!done) return fail(400, 10000, "Files are missing");
         const code = metadata.main_module ? await (sent.get(metadata.main_module) as File).text() : null;
         const paths = Object.fromEntries(Object.entries<{ hash: string }>(manifest).map(([file, { hash }]) => [file, hash]));
-        scripts.set(id, { id, tags: metadata.tags, modified_on: stamp, metadata, code, files: paths, public: scripts.get(id)?.public ?? false });
+        scripts.set(id, { id, tags: metadata.tags, modified_on: stamp, metadata, code, files: paths, public: scripts.get(id)?.public ?? false, secrets: metadata.keep_bindings?.includes("secret_text") ? (scripts.get(id)?.secrets ?? {}) : {} });
         return ok({ id, handlers: code ? ["fetch", ...(/\bqueue\(/.test(code) ? ["queue"] : [])] : [] });
       }
       if (!scripts.has(id)) return fail(404, 10007, "This Worker does not exist on your account.");

@@ -9,6 +9,7 @@ import { hasServer } from "../runtime/server.mjs";
 import { emit } from "./hub.ts";
 import { localReady, prepareLocal } from "./local.ts";
 import { exec, start, stopped } from "./proc.ts";
+import { previewKeys } from "./services.ts";
 
 export class PreviewFailed extends Data.TaggedError("PreviewFailed")<{ message: string }> {}
 
@@ -91,7 +92,7 @@ const provide = Effect.fnUntraced(function* (id: string, child: ChildProcess) {
 const serve = Effect.fnUntraced(function* (project: Target, port: number) {
   const child = yield* Effect.acquireRelease(
     Effect.sync(() =>
-      start(process.execPath, [join(serverRoot, "runtime/preview.mjs"), String(port), previewData(project.id)], {
+      start(process.execPath, [join(serverRoot, "runtime/preview.mjs"), String(port), previewData(project.id), previewKeys(project.id)], {
         cwd: project.path,
         env: nodeEnv(),
         stdio: ["ignore", "ignore", "pipe", "ipc"],

@@ -22,7 +22,7 @@ const STATE: Record<Part["state"], string> = {
 };
 const PENDING = new Set<Part["state"]>(["new", "unfinished", "missing", "leaving"]);
 export const needsAttention = (view: PartsView | null) =>
-  !!view && (view.problem !== null || view.parts.some((part) => PENDING.has(part.state)));
+  !!view && (view.problem !== null || view.parts.some((part) => PENDING.has(part.state)) || view.services.some((service) => service.online === "needed"));
 
 /** Cloudflare's own page for making a key, already filled in with only what Hewr needs. */
 const KEY_PAGE = `https://dash.cloudflare.com/profile/api-tokens?${new URLSearchParams({
@@ -40,7 +40,7 @@ const KEY_PAGE = `https://dash.cloudflare.com/profile/api-tokens?${new URLSearch
 
 export const isPending = (view: PartsView) => view.parts.some((part) => PENDING.has(part.state));
 
-type About = PartsPlan["about"];
+type About = PartsPlan["about"] | "services";
 /** Ask for something that takes a while, and show what comes back. `doing` says what is going on, and in which part of the page. */
 export function useWork() {
   const id = useApp((s) => s.current!);

@@ -227,6 +227,8 @@ export const release = Effect.fnUntraced(function* (project: Target, connection:
     {
       compatibility_date: RUNTIME.date,
       compatibility_flags: RUNTIME.flags,
+      // ponytail: also those of a service the app has dropped since. They do no harm; list them on the page if people ask.
+      keep_bindings: ["secret_text"],
       assets: { jwt, config: { not_found_handling: "single-page-application", ...(code === null ? {} : { run_worker_first: ["/api/*"] }) } },
       bindings: ready.uses.map((id) => {
         const name = bindingOf(keyOf(id));

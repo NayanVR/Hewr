@@ -1,6 +1,6 @@
 // Named imports, not destructured from `Schema`: that would put all of it in the UI's bundle.
 import {
-  Array, Boolean, Finite, Int, isGreaterThan, isMaxLength, isMinLength, isPattern, isStartingWith, isUUID, Literal, Literals, NullOr, optional,
+  Array, Boolean, Finite, Int, isGreaterThan, isMaxLength, isMinLength, isPattern, isStartingWith, isUUID, Literal, Literals, NullOr, optional, Record,
   String, Struct, TaggedError, Trim, Union,
 } from "effect/Schema";
 import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc";
@@ -131,6 +131,23 @@ export type PartsPlan = typeof PartsPlan.Type;
 /** `text` is for the user; `detail` is the raw error, for someone technical. */
 export const PartsProblem = Struct({ text: String, detail: String });
 export type PartsProblem = typeof PartsProblem.Type;
+/** Another company's service the app works with, through an account of the user's own. Keys only ever travel towards the server. */
+export const Service = Struct({
+  key: String,
+  label: String,
+  /** What the app does with it. */
+  about: String,
+  cost: String,
+  /** Whether Hewr knows this service. If not, the AI wrote the words, and nobody checked them. */
+  known: Boolean,
+  steps: Array(Struct({ text: String, link: optional(String) })),
+  keys: Array(Struct({ name: String, label: String, help: String })),
+  /** offline: the app itself isn't online. unknown: could not be checked. */
+  online: Literals(["connected", "needed", "offline", "unknown"]),
+  /** Whether the preview has keys too, on this computer. */
+  preview: Boolean,
+});
+export type Service = typeof Service.Type;
 /** The app on the internet. `at` is when it was last put there. */
 export const SiteView = Struct({
   url: NullOr(String),
@@ -144,6 +161,7 @@ export const PartsView = Struct({
   /** False until the first check has downloaded what it needs. */
   toolsReady: Boolean,
   parts: Array(Part),
+  services: Array(Service),
   /** Null when the app is not online. */
   site: NullOr(SiteView),
   plan: NullOr(PartsPlan),
@@ -170,6 +188,7 @@ const positive = Int.check(isGreaterThan(0));
 
 const project = { id: uuid };
 const chat = { chat: uuid };
+const service = { service: short(40), where: Literals(["online", "preview"]) };
 const guidanceInput = { instructions: optional(Trim.check(isMaxLength(4_000))), model: optional(NullOr(Model)) };
 const prompt = text(20_000);
 /** Something the message refers to: a part of the preview, or an error from it. */
@@ -239,6 +258,9 @@ export class Api extends RpcGroup.make(
   /** Connect on Cloudflare's own page, which opens in the browser. Answers when that is done, or was stopped by `parts.disconnect`. */
   Rpc.make("parts.signIn", { payload: project, success: PartsView, error: Refused }),
   Rpc.make("parts.disconnect", { payload: project, success: PartsView, error: Refused }),
+
+  Rpc.make("services.connect", { payload: { ...project, ...service, values: Record(short(60), short(5_000)) }, success: PartsView, error: Refused }),
+  Rpc.make("services.disconnect", { payload: { ...project, ...service }, success: PartsView, error: Refused }),
 
   Rpc.make("preview.restart", { payload: project, error: Refused }),
 ).middleware(Authorized) {}

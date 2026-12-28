@@ -126,6 +126,20 @@ downloaded on first use to `~/.hewr/tools` (about 75 MB, 325 MB unpacked, shared
 
 A part that the version online still uses is never removed: that version has to be replaced first.
 
+### Services of other companies
+
+WhatsApp, payments, email: `"services": { "whatsapp": { "for": "Tells customers when their repair is ready." } }`, beside
+`needs`. Any service gets the same card on the Online page, so a new one needs no new screen (`services.ts`).
+
+- **The key's name is shared, never its value.** `hewr.json` has the names, and goes along with the code. The value goes from
+  the person into the Worker's own secrets at Cloudflare, which can replace it but not show it. Hewr keeps no copy.
+- **The preview has keys of its own**, if the person wants: on this computer, in `~/.hewr/keys/<app>.json`. `local.mjs` takes them
+  out of every error it reports, because those end up in the chat. Without them the app has to say that nothing was sent.
+- **`GUIDES` holds the services Hewr knows**: the steps, the cost, and a check with the service itself before anything is saved.
+  For any other, the words come from the AI; the screen says so, and shows no links from it.
+- Taking an app offline removes its Worker, and the keys with it. The plan says so.
+- Anyone who may publish can make the app give a key away. Remember that when teams come.
+
 ### Connecting Cloudflare
 
 `signin.ts` opens Cloudflare's own page in the browser and waits on `localhost:8976` for the answer (authorization code with
@@ -148,6 +162,9 @@ API directly, because an app changes often and OpenTofu would add seconds and a 
   `~/.hewr/tools` (about 60 MB, 200 MB unpacked) and pinned by `runtime/miniflare/pnpm-lock.yaml`. It takes about 100 MB of
   memory, only for apps that have a server. Its data is in `~/.hewr/preview/<id>`, is for trying things out, and is emptied
   when it can't follow the app's steps.
+- **Free Cloudflare accounts get 10 ms of computing per request.** Going over is allowed for a while, then cut off at exactly
+  10 ms (error 1102). Checking a password takes about 23 ms there. Measured 2026-12-28: at 8 sign-ins a second it went well
+  for 400, then about one in five failed. The preview doesn't enforce this. More than 100,000 PBKDF2 rounds is always refused.
 - **Databases move by steps**, `server/migrations/<key>/0001_name.sql`. Each runs once, whole or not at all, noted in the
   database's own `_hewr_steps`. One that was rewritten after it ran stops publishing; one that could lose something is
   marked as dangerous in the plan.

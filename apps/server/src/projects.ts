@@ -13,6 +13,7 @@ import { nameFrom } from "./name.ts";
 import { mayBeOnline } from "./parts.ts";
 import { removeFolder } from "./proc.ts";
 import { previewData } from "./preview.ts";
+import { forgetPreview } from "./services.ts";
 
 export function change(project: ProjectRow, patch: ProjectPatch) {
   projects.update(project, patch);
@@ -99,4 +100,5 @@ export const forget = Effect.fnUntraced(function* (project: ProjectRow) {
   yield* copies.removeAll(project);
   projects.remove(project.id);
   yield* removeFolder(previewData(project.id));
+  forgetPreview(project.id);
 });

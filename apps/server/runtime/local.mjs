@@ -1,5 +1,5 @@
 // Runs the app's server in the preview, on Cloudflare's own runtime, with databases, files and queues on this computer.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -37,7 +37,10 @@ async function prepare(db, steps) {
 }
 
 /** `runtime` gives the folder the runtime is installed in; asked only once an app has a server. */
-export function localServer({ vite, root, data, runtime, report }) {
+export function localServer({ vite, root, data, keys, runtime, report: tell }) {
+  let secrets = {};
+  /** What is reported ends up on screen and in the chat, so keys are taken out of it first. */
+  const report = (message) => tell(Object.values(secrets).reduce((text, value) => text.replaceAll(value, "•••"), message));
   let mf = null;
   let url = null;
   let failure = null;
@@ -49,6 +52,7 @@ export function localServer({ vite, root, data, runtime, report }) {
     const { code, files } = await bundleServer(vite, root);
     sources = new Set(files);
     const needs = readNeeds(root);
+    secrets = keys && existsSync(keys) ? JSON.parse(readFileSync(keys, "utf8")) : {};
     const { Miniflare, convertV4MiniflareOptions, Log, LogLevel } = await import(
       pathToFileURL(createRequire(join(await runtime(), "package.json")).resolve("miniflare")).href
     );
@@ -57,6 +61,7 @@ export function localServer({ vite, root, data, runtime, report }) {
       modules: [{ type: "ESModule", path: "server.js", contents: code }],
       compatibilityDate: RUNTIME.date,
       compatibilityFlags: RUNTIME.flags,
+      bindings: secrets,
       d1Databases: of("database"),
       r2Buckets: of("files"),
       queueProducers: of("queue", (key) => ({ queueName: key })),

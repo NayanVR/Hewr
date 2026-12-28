@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -22,11 +24,21 @@ const fake = await fakeCloudflare();
 process.env.HEWR_DATA_DIR = data;
 process.env.HEWR_PROJECTS_DIR = join(home, "apps");
 process.env.HEWR_CLOUDFLARE_URL = fake.url;
+const SECRET = "EAAG-made-up-token";
+/** Stands in for WhatsApp: knows one number and one token, and repeats what it was sent when it refuses. */
+const meta = createServer((request, response) => {
+  const { authorization = "" } = request.headers;
+  const good = authorization === `Bearer ${SECRET}` && request.url!.startsWith("/123456?");
+  response.writeHead(good ? 200 : 400, { "content-type": "application/json" });
+  response.end(JSON.stringify(good ? { display_phone_number: "+91 98765 43210", verified_name: "Asha Repairs" } : { error: { message: `Bad token ${authorization}` } }));
+});
+await new Promise<void>((resolve) => meta.listen(0, "127.0.0.1", resolve));
+process.env.HEWR_META_URL = `http://127.0.0.1:${(meta.address() as AddressInfo).port}`;
 const parts = await import("./parts.ts");
 const site = await import("./site.ts");
 const git = await import("./git.ts");
 const cloudflare = await import("./cloudflare.ts");
-const { openPreview, closePreview, previewState } = await import("./preview.ts");
+const { openPreview, closePreview, previewState, restartPreview } = await import("./preview.ts");
 const { killAll } = await import("./proc.ts");
 const run = Effect.runPromise;
 const KEY = "test-token-0123456789-abcdefghij";
@@ -34,6 +46,7 @@ const KEY = "test-token-0123456789-abcdefghij";
 before(() => run(cloudflare.connect(KEY)));
 after(() => {
   fake.close();
+  meta.close();
   killAll("SIGKILL");
   cleanUp(home);
   setImmediate(() => process.exit());
@@ -166,6 +179,73 @@ test("apps", { concurrency: true }, (t) => Promise.all([
     await a.publish();
     assert.equal((await run(parts.status(a.project))).parts.find((p) => p.id === "queue.msgs")?.state, "leaving");
     assert.equal(fake.consumers.get(queue)!.length, 0);
+  }),
+  t.test("a service's keys go to the app online, survive an update, and show up nowhere else", async () => {
+    const services = { whatsapp: { for: "Says when a repair is ready." }, email: { keys: { EMAIL_KEY: { label: "API key" } } } };
+    const a = await app({ "server/index.ts": "export default { fetch: () => new Response('hi') }", "hewr.json": JSON.stringify({ needs: {}, services }) });
+    const { id } = a.project;
+    const states = async () => (await run(parts.status(a.project))).services.map((s) => [s.key, s.known, s.online, s.preview]);
+    const good = { WHATSAPP_PHONE_ID: "123456", WHATSAPP_TOKEN: ` ${SECRET} ` };
+    assert.deepEqual(await states(), [["whatsapp", true, "offline", false], ["email", false, "offline", false]]);
+    assert.match((await run(parts.connectService(a.project, "whatsapp", "online", good))).problem!.text, /online first/);
+
+    await a.publish();
+    assert.deepEqual((await states()).map((s) => s[2]), ["needed", "needed"]);
+    const wrong = `${SECRET}-wrong`;
+    const refused = (await run(parts.connectService(a.project, "whatsapp", "online", { ...good, WHATSAPP_TOKEN: wrong }))).problem!;
+    assert.match(refused.text, /didn’t accept/);
+    assert.ok(!JSON.stringify(refused).includes(SECRET));
+    assert.match((await run(parts.connectService(a.project, "email", "online", {}))).problem!.text, /API key is empty/);
+    assert.deepEqual(a.script()!.secrets, {});
+
+    const view = await run(parts.connectService(a.project, "whatsapp", "online", { ...good, SOMETHING_ELSE: "x" }));
+    assert.equal(view.problem, null);
+    assert.deepEqual(a.script()!.secrets, { WHATSAPP_PHONE_ID: "123456", WHATSAPP_TOKEN: SECRET });
+    assert.ok(!JSON.stringify(view).includes(SECRET));
+    const kept = join(data, "parts", id);
+    for (const file of readdirSync(kept, { withFileTypes: true })) if (file.isFile()) assert.ok(!readFileSync(join(kept, file.name), "utf8").includes(SECRET), file.name);
+
+    await a.change("Something new", { "public/robots.txt": "User-agent: *" });
+    await a.publish();
+    assert.deepEqual((await states()).map((s) => s[2]), ["connected", "needed"]);
+    assert.match((await a.plan(true)).changes[0]!.effect, /connected again/);
+    await run(parts.disconnectService(a.project, "whatsapp", "online"));
+    assert.deepEqual(a.script()!.secrets, {});
+
+    // A list that can't be right is refused, never taken to mean "nothing".
+    for (const bad of [{ email: { keys: { path: { label: "x" } } } }, { a: { keys: { SAME_KEY: { label: "x" } } }, b: { keys: { SAME_KEY: { label: "x" } } } }]) {
+      await a.change("Bad", { "hewr.json": JSON.stringify({ needs: {}, services: bad }) });
+      assert.match((await run(parts.status(a.project))).problem?.text ?? "", /can’t read the list/);
+    }
+    await a.change("Clash", { "hewr.json": JSON.stringify({ needs: { "email-key": { type: "database" } }, services }) });
+    assert.match((await run(parts.status(a.project))).problem?.detail ?? "", /both a key and a part/);
+  }),
+  t.test("the preview has its own keys, and keeps them out of what it reports", async () => {
+    const services = { email: { keys: { EMAIL_KEY: { label: "API key" } } } };
+    const code = "export default { fetch: (r, env) => { if (r.url.endsWith('/broken')) throw new Error('no ' + env.EMAIL_KEY); return Response.json({ size: env.EMAIL_KEY?.length ?? null }); } }";
+    const a = await app({ "server/index.ts": code, "hewr.json": JSON.stringify({ needs: {}, services }) });
+    const target = { ...a.project, port: await freePort() };
+    const url = `http://127.0.0.1:${target.port}/api/`;
+    const size = async () => ((await (await fetch(url)).json()) as { size: number | null }).size;
+    await run(openPreview(target));
+    assert.equal(await size(), null);
+    assert.equal((await run(parts.connectService(a.project, "email", "preview", { EMAIL_KEY: SECRET }))).services[0]!.preview, true);
+    await run(restartPreview(target));
+    assert.equal(await size(), SECRET.length);
+
+    const socket = new WebSocket(`ws://127.0.0.1:${target.port}`, "vite-hmr");
+    const told = new Promise<string>((resolve) => (socket.onmessage = ({ data: text }) => /"error"/.test(String(text)) && resolve(String(text))));
+    await new Promise((resolve, reject) => ((socket.onopen = resolve), (socket.onerror = reject)));
+    await fetch(`${url}broken`);
+    const message = await told;
+    socket.close();
+    assert.match(message, /no •••/);
+    assert.ok(!message.includes(SECRET));
+
+    await run(parts.disconnectService(a.project, "email", "preview"));
+    await run(restartPreview(target));
+    assert.equal(await size(), null);
+    closePreview(a.project.id);
   }),
   t.test("the preview runs the server too, and follows it as it changes", async () => {
     const a = await app({});
