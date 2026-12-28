@@ -81,6 +81,13 @@ export type ProblemCode = typeof ProblemCode.Type;
 export const NeedChange = Struct({ id: String, name: String, change: Literals(["added", "dropped", "grown", "risky"]) });
 export type NeedChange = typeof NeedChange.Type;
 
+/** `one` and `many` have options to choose from. Every question may be left open. */
+export const Question = Struct({ ask: String, hint: String, type: Literals(["text", "long", "number", "date", "one", "many"]), options: Array(String) });
+export type Question = typeof Question.Type;
+/** What the AI wants to know or have done. It chooses the words; how it looks is up to the client. */
+export const Ask = Struct({ title: String, why: String, steps: Array(String), questions: Array(Question) });
+export type Ask = typeof Ask.Type;
+
 /** Fixed-size chat entries. Raw tool output is never in here; it is fetched with `chat.detail`. */
 export const ChatItem = Union([
   Struct({ id: Finite, kind: Literal("user"), text: String, about: optional(String) }),
@@ -90,6 +97,7 @@ export const ChatItem = Union([
   /** The app went back: to a whole earlier version, or, with `undid`, to how it was without that one change. */
   Struct({ id: Finite, kind: Literal("restored"), label: String, undid: optional(String) }),
   Struct({ id: Finite, kind: Literal("needs"), changes: Array(NeedChange) }),
+  Struct({ id: Finite, kind: Literal("ask"), ...Ask.fields }),
   Struct({ id: Finite, kind: Literal("problem"), code: ProblemCode, text: String, resetsAt: optional(Finite), provider: optional(Provider) }),
 ]);
 export type ChatItem = typeof ChatItem.Type;

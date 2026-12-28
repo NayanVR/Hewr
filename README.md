@@ -147,6 +147,15 @@ in that chat: something new, something dropped, a database that grew, or one tha
 the app, not from what the AI says. The chat item holds only what changed; `Needs.tsx` draws today's state from the same data and
 the same pieces as the Online page, so doing it in one place shows in both. The AI never writes the screen itself.
 
+### Questions and forms in the chat
+
+For what only the person knows, the AI writes `hewr-ask.json` in the chat's copy: a title, steps and up to six questions. Any AI
+tool can write a file, so this works the same for all of them. `asks.ts` takes the file away before the work is saved, keeps what
+can be drawn, drops questions about passwords and keys, and posts it last in the chat. `Ask.tsx` draws it with Hewr's own fields.
+The answers go back as an ordinary message, so they are also there when another AI tool takes over the chat.
+
+A service that was connected or disconnected since a chat's last message is told to the AI with the next one, without the account.
+
 ### Connecting Cloudflare
 
 `signin.ts` opens Cloudflare's own page in the browser and waits on `localhost:8976` for the answer (authorization code with

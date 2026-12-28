@@ -218,3 +218,35 @@ test("a message that changes what the app needs leaves a card in its own chat, a
   assert.ok(second);
   await window.close();
 });
+
+test("a question from the AI becomes a form in the chat, and never part of the app", async () => {
+  const { id, path, window, one, first, send, done } = await twoChats();
+  const asked = () => one.events.flatMap((event) => (event.t === "item" && event.item.kind === "ask" ? [event.item] : []));
+  await send(first, JSON.stringify({ title: "Your shop", questions: [{ ask: "What is it called?" }], by: "file:hewr-ask.json now" }));
+  await done(one, "ask");
+  assert.deepEqual(asked().map(({ title, questions }) => [title, questions.map(({ ask }) => ask)]), [["Your shop", ["What is it called?"]]]);
+  assert.equal(one.kinds().at(-1), "ask"); // Last, under the message and what it changed.
+  assert.equal(existsSync(join(path, "hewr-ask.json")), false);
+  assert.equal(existsSync(join(copyOf(first), "hewr-ask.json")), false);
+
+  // Stopped halfway: nothing is asked, and the file does not stay behind as unfinished work.
+  await send(first, '{"title":"Never","steps":["slow"],"by":"file:hewr-ask.json now"}');
+  await one.until("the file", () => existsSync(join(copyOf(first), "hewr-ask.json")));
+  await run(window.api["chat.stop"]({ chat: first }));
+  await done(one, "stopped");
+  assert.equal(existsSync(join(copyOf(first), "hewr-ask.json")), false);
+  assert.equal(chats.get(first)?.unjoined, false);
+
+  // What was connected since is told once, without whose account it is.
+  mkdirSync(join(home, "data/parts", id), { recursive: true });
+  writeFileSync(join(home, "data/parts", id, "log.jsonl"), `${JSON.stringify({ at: Date.now(), text: "Connected WhatsApp (Asha, +91 98)", detail: null })}\n`);
+  await send(first, "file:b.txt");
+  await done(one, "version", 2); // The first was the test app's list of packages.
+  assert.match(readIn(path, "b.txt"), /the person did this\. Connected WhatsApp\.\)/);
+  await send(first, "file:c.txt");
+  await done(one, "version", 3);
+  assert.doesNotMatch(readIn(path, "c.txt"), /WhatsApp/);
+  assert.equal(asked().length, 1);
+  assert.equal(existsSync(join(path, "hewr-ask.json")), false);
+  await window.close();
+});

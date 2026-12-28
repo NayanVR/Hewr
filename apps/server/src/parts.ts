@@ -381,12 +381,12 @@ export const apply = (project: Target, planId: string) =>
   );
 
 type Where = services.Place["where"];
-/** Give the app the keys of a service, or take them away. Works at once, also for the version that is online. */
+/** Give the app the keys of a service, or take them away. Works at once, also for the version that is online. `connectionsSince` reads what is noted. */
 const change = (project: Target, where: Where, work: (place: services.Place) => Effect.Effect<string, Problem>) =>
   exclusive(
     project,
     Effect.gen(function* () {
-      if (where === "preview") yield* work({ where });
+      if (where === "preview") log(project, yield* work({ where }));
       else {
         const connection = yield* cloudflare.current;
         if (!connection) return yield* new Problem("Connect your Cloudflare account first.");
@@ -401,6 +401,13 @@ const change = (project: Target, where: Where, work: (place: services.Place) => 
 export const connectService = (project: Target, key: string, where: Where, values: { readonly [name: string]: string }) =>
   change(project, where, (place) => services.connect(project, key, values, place));
 export const disconnectService = (project: Target, key: string, where: Where) => change(project, where, (place) => services.disconnect(project, key, place));
+
+/** Which services were connected or disconnected after a moment, for the AI. Not whose account it is: that is nobody's business. */
+export const connectionsSince = (project: Target, moment: number) =>
+  history(project)
+    .filter(({ at, text }) => at > moment && /^(Connected|Disconnected) /.test(text))
+    .reverse()
+    .map(({ text }) => text.replace(/ \(.*\)/, ""));
 
 /** Connecting may show another account's name, so the answer is a fresh look. */
 export const connect = (project: Target, token: string) =>
