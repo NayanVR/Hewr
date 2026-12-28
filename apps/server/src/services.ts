@@ -19,12 +19,23 @@ type Guide = {
   steps: Service["steps"];
   keys: Service["keys"];
   /** Asks the service itself whether these work. Gives back whose account it is. */
-  check: (values: Values) => Effect.Effect<string, Problem>;
+  check: (values: Values, where: Place["where"]) => Effect.Effect<string, Problem>;
 };
 
+/** One question to a service, to see whether keys work. */
+const ask = (label: string, url: string, authorization: string) =>
+  Effect.tryPromise({
+    try: async (signal) => {
+      const response = await fetch(url, { headers: { authorization }, signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
+      return { ok: response.ok, status: response.status, body: (await response.json()) as any };
+    },
+    catch: (error) => new Problem(`${label} couldn’t be reached to check this, so nothing was saved. Check your internet connection and try again.`, String(error)),
+  });
+
+const razorpayUrl = process.env.HEWR_RAZORPAY_URL ?? "https://api.razorpay.com/v1";
 const metaUrl = process.env.HEWR_META_URL ?? "https://graph.facebook.com/v26.0";
 
-/** The services Hewr knows. What is said here wins over what the AI wrote. Checked with Meta's own pages on 2026-12-28. */
+/** The services Hewr knows. What is said here wins over what the AI wrote. Checked with their own pages: Meta 2026-12-28, Razorpay 2026-12-29. */
 const GUIDES: { [key: string]: Guide } = {
   whatsapp: {
     label: "WhatsApp",
@@ -42,20 +53,37 @@ const GUIDES: { [key: string]: Guide } = {
     check: Effect.fnUntraced(function* ({ WHATSAPP_PHONE_ID: id = "", WHATSAPP_TOKEN: token = "" }) {
       if (!/^\d{5,30}$/.test(id)) return yield* new Problem("The Phone number ID has only digits. You’ll find it in WhatsApp Manager, next to your number.");
       if (/\s/.test(token)) return yield* new Problem("The access token has a space in it. Copy it again, in one piece.");
-      const { ok, body } = yield* Effect.tryPromise({
-        try: async (signal) => {
-          const response = await fetch(`${metaUrl}/${id}?fields=display_phone_number,verified_name`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
-          return { ok: response.ok, body: (await response.json()) as { display_phone_number?: string; verified_name?: string; error?: { message?: string } } };
-        },
-        catch: (error) => new Problem("WhatsApp couldn’t be reached to check this, so nothing was saved. Check your internet connection and try again.", String(error)),
-      });
+      const { ok, body } = yield* ask("WhatsApp", `${metaUrl}/${id}?fields=display_phone_number,verified_name`, `Bearer ${token}`);
       if (!ok || !body.display_phone_number) return yield* new Problem("WhatsApp didn’t accept these. Check that you copied both completely, and that the token belongs to this number.", body.error?.message ?? "");
       return [body.verified_name, body.display_phone_number].filter(Boolean).join(", ");
     }),
   },
+  razorpay: {
+    label: "Razorpay",
+    cost: "Razorpay keeps 2% of most payments, plus GST. Cards from abroad and a few others cost more. Nothing to pay up front.",
+    steps: [
+      { text: "You need a Razorpay account. Before you can take real payments it checks your business and your website, which can take a few days. Give it your app’s link.", link: "https://dashboard.razorpay.com/" },
+      { text: "At the top of its dashboard, choose Test Mode to try things out, or Live Mode for real payments. Each has keys of its own." },
+      { text: "Open Account & Settings, then API Keys, and choose Generate Key. Copy both at once: the secret is shown only this time." },
+      { text: "Already using Razorpay somewhere else? Making a new key can stop the old one, so use the keys you have." },
+    ],
+    keys: [
+      { name: "RAZORPAY_KEY_ID", label: "Key ID", help: "Starts with rzp_live_ or rzp_test_." },
+      { name: "RAZORPAY_KEY_SECRET", label: "Key secret", help: "The other one, which Razorpay shows once." },
+    ],
+    check: Effect.fnUntraced(function* ({ RAZORPAY_KEY_ID: id = "", RAZORPAY_KEY_SECRET: secret = "" }, where) {
+      const mode = /^rzp_(test|live)_\w{6,60}$/.exec(id)?.[1];
+      if (!mode) return yield* new Problem("The Key ID starts with rzp_live_ or rzp_test_. Copy it again from Razorpay, in one piece.");
+      if (where === "preview" && mode === "live") return yield* new Problem("These keys take real money. For the preview, choose Test Mode in Razorpay and use the keys you get there.");
+      const { ok, status, body } = yield* ask("Razorpay", `${razorpayUrl}/payment_links?count=1`, `Basic ${Buffer.from(`${id}:${secret}`).toString("base64")}`);
+      if (status === 401) return yield* new Problem("Razorpay didn’t accept these. Check that you copied both completely, and that they were made together.", body.error?.description ?? "");
+      if (!ok) return yield* new Problem("Razorpay knows these keys, but won’t let them ask for payments. Its dashboard says what is still needed.", body.error?.description ?? "");
+      return mode === "test" ? "test keys, so nobody really pays" : "real payments";
+    }),
+  },
 };
 
-const describe = (key: string, wanted: Wanted): Omit<Service, "online" | "preview"> => {
+const describe = (key: string, wanted: Wanted): Omit<Service, "online" | "preview" | "whose"> => {
   const guide = Object.hasOwn(GUIDES, key) ? GUIDES[key] : undefined;
   const about = wanted.for ?? "";
   if (guide) return { key, about, known: true, label: guide.label, cost: guide.cost, steps: guide.steps, keys: guide.keys };
@@ -82,6 +110,16 @@ function savePreview(id: string, values: Values) {
 }
 export const forgetPreview = (id: string) => rmSync(previewKeys(id), { force: true });
 
+/** Whose account each service online is, to show next to it. Never a key. */
+const whoseFile = (id: string) => join(dataDir, "parts", id, "services.json");
+function readWhose(id: string): Values {
+  try {
+    return JSON.parse(readFileSync(whoseFile(id), "utf8")) as Values;
+  } catch {
+    return {};
+  }
+}
+
 /* ---------- what the user sees and does ---------- */
 
 type Target = { id: string; path: string };
@@ -93,10 +131,12 @@ export const view = Effect.fnUntraced(function* (project: Target, connection: cl
   if (!wanted.size) return [];
   const there = connection && online ? new Set(yield* cloudflare.secrets(connection, online.script)) : null;
   const here = readPreview(project.id);
+  const whose = readWhose(project.id);
   return [...wanted].map(([key, one]): Service => {
     const service = describe(key, one);
     return {
       ...service,
+      whose: whose[key] ?? "",
       online: online === null ? "offline" : !there ? "unknown" : service.keys.every(({ name }) => there.has(name)) ? "connected" : "needed",
       preview: service.keys.every(({ name }) => Object.hasOwn(here, name)),
     };
@@ -125,9 +165,12 @@ export const connect = Effect.fnUntraced(function* (project: Target, key: string
   if (empty) return yield* new Problem(`${empty.label} is empty.`);
   return yield* Effect.gen(function* () {
     const guide = Object.hasOwn(GUIDES, key) ? GUIDES[key] : undefined;
-    const whose = guide ? yield* guide.check(values) : "";
+    const whose = guide ? yield* guide.check(values, place.where) : "";
     if (place.where === "preview") savePreview(project.id, { ...readPreview(project.id), ...values });
-    else for (const [name, text] of Object.entries(values)) yield* cloudflare.putSecret(place.connection, place.script, name, text);
+    else {
+      for (const [name, text] of Object.entries(values)) yield* cloudflare.putSecret(place.connection, place.script, name, text);
+      writeFileSync(whoseFile(project.id), JSON.stringify({ ...readWhose(project.id), [key]: whose }));
+    }
     return `Connected ${label}${whose && ` (${whose})`}${place.where === "preview" ? " in the preview" : ""}`;
   }).pipe(Effect.mapError(hush(values)));
 });

@@ -78,4 +78,18 @@ For WhatsApp, payments, email, SMS and the like, the person has an account of th
 - WhatsApp is known to Hewr: write only \`"whatsapp":{"for":"Tells customers when their repair is ready."}\`. The keys are
   \`env.WHATSAPP_PHONE_ID\` and \`env.WHATSAPP_TOKEN\`, for \`https://graph.facebook.com/v26.0/<phone id>/messages\`. Writing to someone
   first takes a message Meta has approved (a template), so let the owner fill in its name in the app, and tell them so. Customers
-  must have agreed to get messages.`;
+  must have agreed to get messages.
+- Razorpay is known to Hewr too, for payments in India: \`"razorpay":{"for":"Lets customers pay for their order."}\`. The keys are
+  \`env.RAZORPAY_KEY_ID\` and \`env.RAZORPAY_KEY_SECRET\`, as name and password (Basic) for \`https://api.razorpay.com/v1\`. Use payment links:
+  they need no signature, no script on the page and nothing to set up. Do it this way:
+  1. The server works out the amount from its own database, never from what the browser sends. Then \`POST /payment_links\` with \`amount\` in
+     paise (a whole number, at least 100), \`currency: "INR"\`, a \`description\` and a \`reference_id\` of at most 40 letters that is unique to
+     this order. Save the \`id\` and \`short_url\` that come back with the order and reuse them: one order never gets two open links. If the
+     answer got lost, \`GET /payment_links?reference_id=…\` finds the link that was made.
+  2. The customer opens \`short_url\` in a new tab. Only when the app runs on https, send \`callback_url\` (its own address) and
+     \`callback_method: "get"\` too, so they come back afterwards.
+  3. Coming back proves nothing, and neither does anything the browser says. The server asks \`GET /payment_links/<id>\`, and it is paid only
+     when \`status\` is "paid" and \`amount_paid\` is the amount. Ask when the order is opened, on a "Check again" button, and
+     in an hourly schedule for links that are still open, because people close the page.
+  A key ID that starts with \`rzp_test_\` takes no real money: say so to the owner in the app. Refunds are done in Razorpay's own dashboard.
+- For any payment: if it isn't connected, the app still takes the order and says it can be paid in person.`;

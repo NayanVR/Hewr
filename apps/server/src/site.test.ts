@@ -27,6 +27,10 @@ process.env.HEWR_CLOUDFLARE_URL = fake.url;
 const SECRET = "EAAG-made-up-token";
 /** Stands in for WhatsApp: knows one number and one token, and repeats what it was sent when it refuses. */
 const meta = createServer((request, response) => {
+  if (request.url!.startsWith("/razorpay/")) {
+    const known = [`rzp_test_madeup12:${SECRET}`, `rzp_live_madeup12:${SECRET}`].some((pair) => request.headers.authorization === `Basic ${Buffer.from(pair).toString("base64")}`);
+    return void response.writeHead(known ? 200 : 401, { "content-type": "application/json" }).end(JSON.stringify(known ? { payment_links: [] } : { error: { description: "Authentication failed" } }));
+  }
   const { authorization = "" } = request.headers;
   const good = authorization === `Bearer ${SECRET}` && request.url!.startsWith("/123456?");
   response.writeHead(good ? 200 : 400, { "content-type": "application/json" });
@@ -34,6 +38,7 @@ const meta = createServer((request, response) => {
 });
 await new Promise<void>((resolve) => meta.listen(0, "127.0.0.1", resolve));
 process.env.HEWR_META_URL = `http://127.0.0.1:${(meta.address() as AddressInfo).port}`;
+process.env.HEWR_RAZORPAY_URL = `${process.env.HEWR_META_URL}/razorpay`;
 const parts = await import("./parts.ts");
 const site = await import("./site.ts");
 const git = await import("./git.ts");
@@ -211,6 +216,20 @@ test("apps", { concurrency: true }, (t) => Promise.all([
     assert.match((await a.plan(true)).changes[0]!.effect, /connected again/);
     await run(parts.disconnectService(a.project, "whatsapp", "online"));
     assert.deepEqual(a.script()!.secrets, {});
+
+    // Payments: which keys are for real is said, and those are kept out of the preview.
+    await a.change("Payments", { "hewr.json": JSON.stringify({ needs: {}, services: { razorpay: { for: "Takes payments." } } }) });
+    await a.publish();
+    const pay = (kind: string, where: "online" | "preview", secret = SECRET) =>
+      run(parts.connectService(a.project, "razorpay", where, { RAZORPAY_KEY_ID: `rzp_${kind}_madeup12`, RAZORPAY_KEY_SECRET: secret }));
+    assert.match((await pay("live", "preview")).problem!.text, /take real money/);
+    assert.match((await pay("live", "online", "wrong")).problem!.text, /didn’t accept/);
+    assert.match((await pay("other", "online")).problem!.text, /starts with rzp_live_/);
+    assert.equal((await pay("test", "preview")).services[0]!.preview, true);
+    assert.match((await pay("test", "online")).services[0]!.whose, /nobody really pays/);
+    assert.equal((await pay("live", "online")).services[0]!.whose, "real payments");
+    assert.equal(a.script()!.secrets.RAZORPAY_KEY_SECRET, SECRET);
+    for (const file of readdirSync(kept, { withFileTypes: true })) if (file.isFile()) assert.ok(!readFileSync(join(kept, file.name), "utf8").includes(SECRET), file.name);
 
     // A list that can't be right is refused, never taken to mean "nothing".
     for (const bad of [{ email: { keys: { path: { label: "x" } } } }, { a: { keys: { SAME_KEY: { label: "x" } } }, b: { keys: { SAME_KEY: { label: "x" } } } }]) {

@@ -160,6 +160,8 @@ export const Service = Struct({
   keys: Array(Struct({ name: String, label: String, help: String })),
   /** offline: the app itself isn't online. unknown: could not be checked. */
   online: Literals(["connected", "needed", "offline", "unknown"]),
+  /** Whose account it is online, or what kind, as the service said when it was connected. Empty when that isn't known here. */
+  whose: String,
   /** Whether the preview has keys too, on this computer. */
   preview: Boolean,
 });

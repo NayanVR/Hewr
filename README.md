@@ -139,6 +139,9 @@ WhatsApp, payments, email: `"services": { "whatsapp": { "for": "Tells customers 
   out of every error it reports, because those end up in the chat. Without them the app has to say that nothing was sent.
 - **`GUIDES` holds the services Hewr knows**: the steps, the cost, and a check with the service itself before anything is saved.
   For any other, the words come from the AI; the screen says so, and shows no links from it.
+- **Razorpay uses payment links**, and the app asks Razorpay whether one was paid. No signatures, no messages from Razorpay to set up,
+  nothing the browser could fake. Test keys are accepted online, and the card says that nobody really pays; real ones are
+  refused in the preview.
 - Taking an app offline removes its Worker, and the keys with it. The plan says so.
 - Anyone who may publish can make the app give a key away. Remember that when teams come.
 
@@ -243,7 +246,7 @@ A preview nobody is looking at stops after a minute, and at most two run at once
 
 1. An app that saves things, and connecting with a key, on a real Cloudflare account: so far only signing in and putting a
    simple app online have been done there. The first link took about 10 minutes to open, while Cloudflare made its certificate
-2. An address of the user's own (a custom domain), and keys for other services in an app's server
+2. An address of the user's own (a custom domain). WhatsApp and Razorpay with real accounts: so far only against stand-ins
 3. Pasting pictures into the chat
 4. Signing, notarising, auto-update, an app icon
 5. The phone companion

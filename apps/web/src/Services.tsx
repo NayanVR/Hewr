@@ -32,7 +32,7 @@ export const Services = ({ view, work }: { view: PartsView; work: Work }) => (
 /** The same card for each, whatever it is, on the Online page and in the chat: what it does, how it stands, what to do next. */
 export function ServiceCard({ service, work }: { service: Service; work: Work }) {
   const { id, doing, go } = work;
-  const { key, label, about, cost, online, preview } = service;
+  const { key, label, about, cost, online, whose, preview } = service;
   const disconnect = (where: Where) => go("services", "Disconnecting…", api("services.disconnect", { id, service: key, where }));
   const Icon = online === "connected" ? CircleCheck : CircleDashed;
   return (
@@ -42,7 +42,7 @@ export function ServiceCard({ service, work }: { service: Service; work: Work })
         <div>
           <h3 className="font-medium">{label}</h3>
           {about && <p>{about}</p>}
-          <p className="text-muted-foreground">{STATE[online]}</p>
+          <p className="text-muted-foreground">{online === "connected" && whose ? `Connected: ${whose}` : STATE[online]}</p>
           {cost && (
             <p className="text-muted-foreground">
               <span className="font-medium">Cost: </span>
