@@ -97,18 +97,40 @@ export function Review({ view, plan, work }: { view: PartsView; plan: PartsPlan;
   );
 }
 
+const review = (view: PartsView, { id, go }: Work, remove: string[] = []) =>
+  go(
+    "parts",
+    view.toolsReady ? "Working out what will change…" : "Getting ready. The first time downloads about 75 MB, so it can take a few minutes…",
+    api("parts.plan", { id, remove }),
+  );
+
+/** Only there when something waits to be added or removed. */
+export function ReviewButton({ view, work }: { view: PartsView; work: Work }) {
+  const running = useApp(isRunning);
+  if (!view.account || !isPending(view) || work.doing) return null;
+  return (
+    <Button disabled={running} onClick={() => review(view, work)}>
+      See what will change
+    </Button>
+  );
+}
+
+/** `note` replaces what its state is normally called. */
+export const PartRow = ({ part, note }: { part: Part; note?: string | undefined }) => (
+  <div className="flex min-w-0 flex-1 items-start gap-3">
+    <StateIcon state={part.state} />
+    <div className="min-w-0 flex-1">
+      <p className="truncate font-medium">{part.name}</p>
+      <p className="text-muted-foreground">{note ?? STATE[part.state]}</p>
+    </div>
+  </div>
+);
+
 /** What the app uses in the user's own Cloudflare account. Nothing changes until they have read what and what it costs. */
 export function Parts({ view, work }: { view: PartsView; work: Work }) {
   const running = useApp(isRunning);
-  const { id, doing, go } = work;
+  const { doing } = work;
   const plan = view.plan?.about === "parts" ? view.plan : null;
-  const review = (remove: string[] = []) =>
-    go(
-      "parts",
-      view.toolsReady ? "Working out what will change…" : "Getting ready. The first time downloads about 75 MB, so it can take a few minutes…",
-      api("parts.plan", { id, remove }),
-    );
-
   return (
     <div className="space-y-3">
       {plan ? (
@@ -117,13 +139,9 @@ export function Parts({ view, work }: { view: PartsView; work: Work }) {
         <ul className="divide-y rounded-xl border">
           {view.parts.map((part) => (
             <li key={part.id} className="flex items-start gap-3 p-3.5">
-              <StateIcon state={part.state} />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium">{part.name}</span>
-                <span className="block text-muted-foreground">{STATE[part.state]}</span>
-              </span>
+              <PartRow part={part} />
               {part.state === "unused" && !doing && (
-                <Button variant="ghost" size="sm" disabled={running} aria-label={`Delete ${part.name}`} onClick={() => review([part.id])}>
+                <Button variant="ghost" size="sm" disabled={running} aria-label={`Delete ${part.name}`} onClick={() => review(view, work, [part.id])}>
                   Delete…
                 </Button>
               )}
@@ -132,11 +150,7 @@ export function Parts({ view, work }: { view: PartsView; work: Work }) {
         </ul>
       )}
       <Doing work={work} about="parts" />
-      {view.account && isPending(view) && !plan && !doing && (
-        <Button disabled={running} onClick={() => review()}>
-          See what will change
-        </Button>
-      )}
+      {!plan && <ReviewButton view={view} work={work} />}
     </div>
   );
 }

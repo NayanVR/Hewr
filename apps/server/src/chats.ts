@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join as joinPath } from "node:path";
 import { type About, type Chat, type ChatItem, type Project, type Provider } from "@hewr/contracts";
 import { Cause, Deferred, Effect, Semaphore, Stream } from "effect";
+import { changesBetween, wantsOf } from "./cards.ts";
 import * as copies from "./copies.ts";
 import { chats, type ChatRow, items, type ProjectRow, projects, sessions, settings } from "./db.ts";
 import * as git from "./git.ts";
@@ -227,18 +228,20 @@ const join = (project: ProjectRow, chat: ChatRow, cwd: string, held: Work, label
         if (problem) return problem;
       }
       const version = work?.moved ? yield* git.save(cwd, label) : work;
-      const joined = yield* app.withPermit(
+      const changes = yield* app.withPermit(
         Effect.gen(function* () {
           yield* git.save(project.path, git.OUTSIDE);
-          if ((yield* git.head(project.path)) !== now) return false; // The app changed under us. Again, on top of that.
+          if ((yield* git.head(project.path)) !== now) return null; // The app changed under us. Again, on top of that.
+          const before = yield* wantsOf(project.path);
           if (version) yield* git.advance(project.path, version.sha);
-          return true;
+          return changesBetween(project, before, yield* wantsOf(project.path));
         }),
       );
-      if (!joined) continue;
+      if (!changes) continue;
       yield* git.letGo(cwd, id);
       chats.update(id, { unjoined: false, base: version?.sha ?? now });
       if (version) post(id, { kind: "version", sha: version.sha, files: version.files });
+      if (changes.length) post(id, { kind: "needs", changes });
       return null;
     }
   }).pipe(

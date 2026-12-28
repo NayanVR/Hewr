@@ -18,54 +18,57 @@ const STATE: Record<Service["online"], string> = {
   unknown: "Couldn’t be checked",
 };
 
-/** Other companies' services the app works with. One card for each, whatever it is: what it does, how it stands, what to do next. */
-export function Services({ view, work }: { view: PartsView; work: Work }) {
+/** Other companies' services the app works with. */
+export const Services = ({ view, work }: { view: PartsView; work: Work }) => (
+  <ul className="divide-y rounded-xl border">
+    {view.services.map((service) => (
+      <li key={service.key} className="p-3.5">
+        <ServiceCard service={service} work={work} />
+      </li>
+    ))}
+  </ul>
+);
+
+/** The same card for each, whatever it is, on the Online page and in the chat: what it does, how it stands, what to do next. */
+export function ServiceCard({ service, work }: { service: Service; work: Work }) {
   const { id, doing, go } = work;
-  const disconnect = (service: Service, where: Where) => go("services", "Disconnecting…", api("services.disconnect", { id, service: service.key, where }));
+  const { key, label, about, cost, online, preview } = service;
+  const disconnect = (where: Where) => go("services", "Disconnecting…", api("services.disconnect", { id, service: key, where }));
+  const Icon = online === "connected" ? CircleCheck : CircleDashed;
   return (
-    <div className="space-y-3">
-      <ul className="divide-y rounded-xl border">
-        {view.services.map((service) => {
-          const { key, label, about, cost, online, preview } = service;
-          const Icon = online === "connected" ? CircleCheck : CircleDashed;
-          return (
-            <li key={key} className="flex items-start gap-3 p-3.5">
-              <Icon size={16} aria-hidden className={`mt-0.5 shrink-0 ${online === "connected" ? "text-app" : "text-muted-foreground"}`} />
-              <div className="min-w-0 flex-1 space-y-2">
-                <div>
-                  <h3 className="font-medium">{label}</h3>
-                  {about && <p>{about}</p>}
-                  <p className="text-muted-foreground">{STATE[online]}</p>
-                  {cost && (
-                    <p className="text-muted-foreground">
-                      <span className="font-medium">Cost: </span>
-                      {cost}
-                    </p>
-                  )}
-                </div>
-                {!doing && (online === "needed" || online === "connected") && (
-                  <div className="flex flex-wrap gap-2">
-                    <Connect service={service} where="online" id={id} button={online === "needed" ? `Connect ${label}…` : "Use another account…"} />
-                    {online === "connected" && <Disconnect label={label} onConfirm={() => disconnect(service, "online")} />}
-                  </div>
-                )}
-                <div className="flex flex-wrap items-center gap-x-2 border-t pt-2 text-muted-foreground">
-                  <p className="min-w-0 flex-1">{preview ? "The preview uses its own keys, so what you try there is really sent." : "In the preview, nothing is really sent."}</p>
-                  {!doing &&
-                    (preview ? (
-                      <Button variant="ghost" size="sm" onClick={() => disconnect(service, "preview")}>
-                        Stop that
-                      </Button>
-                    ) : (
-                      <Connect service={service} where="preview" id={id} button="Try it for real…" />
-                    ))}
-                </div>
-              </div>
-            </li>
-          );
-        })}
-      </ul>
-      <Doing work={work} about="services" />
+    <div className="flex items-start gap-3">
+      <Icon size={16} aria-hidden className={`mt-0.5 shrink-0 ${online === "connected" ? "text-app" : "text-muted-foreground"}`} />
+      <div className="min-w-0 flex-1 space-y-2">
+        <div>
+          <h3 className="font-medium">{label}</h3>
+          {about && <p>{about}</p>}
+          <p className="text-muted-foreground">{STATE[online]}</p>
+          {cost && (
+            <p className="text-muted-foreground">
+              <span className="font-medium">Cost: </span>
+              {cost}
+            </p>
+          )}
+        </div>
+        {!doing && (online === "needed" || online === "connected") && (
+          <div className="flex flex-wrap gap-2">
+            <Connect service={service} where="online" id={id} button={online === "needed" ? `Connect ${label}…` : "Use another account…"} />
+            {online === "connected" && <Disconnect label={label} onConfirm={() => disconnect("online")} />}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-x-2 border-t pt-2 text-muted-foreground">
+          <p className="min-w-40 flex-1">{preview ? "The preview uses its own keys, so what you try there is really sent." : "In the preview, nothing is really sent."}</p>
+          {!doing &&
+            (preview ? (
+              <Button variant="ghost" size="sm" onClick={() => disconnect("preview")}>
+                Stop that
+              </Button>
+            ) : (
+              <Connect service={service} where="preview" id={id} button="Try it for real…" />
+            ))}
+        </div>
+        <Doing work={work} about="services" />
+      </div>
     </div>
   );
 }

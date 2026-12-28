@@ -140,6 +140,13 @@ WhatsApp, payments, email: `"services": { "whatsapp": { "for": "Tells customers 
 - Taking an app offline removes its Worker, and the keys with it. The plan says so.
 - Anyone who may publish can make the app give a key away. Remember that when teams come.
 
+### Cards in the chat
+
+When a message is joined, `cards.ts` compares `hewr.json` and the database steps just before and just after, and posts what changed
+in that chat: something new, something dropped, a database that grew, or one that could lose what is saved. It is worked out from
+the app, not from what the AI says. The chat item holds only what changed; `Needs.tsx` draws today's state from the same data and
+the same pieces as the Online page, so doing it in one place shows in both. The AI never writes the screen itself.
+
 ### Connecting Cloudflare
 
 `signin.ts` opens Cloudflare's own page in the browser and waits on `localhost:8976` for the answer (authorization code with

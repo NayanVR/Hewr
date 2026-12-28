@@ -63,6 +63,8 @@ const describe = (key: string, wanted: Wanted): Omit<Service, "online" | "previe
   return { key, about, known: false, label: wanted.label ?? key.charAt(0).toUpperCase() + key.slice(1).replaceAll("-", " "), cost: wanted.cost ?? "", steps: [], keys };
 };
 
+export const labelOf = (key: string, wanted: Wanted) => describe(key, wanted).label;
+
 /* ---------- for the preview: on this computer only ---------- */
 
 // ponytail: a file only this user can read, like the Cloudflare connection; move all of them to the OS keychain before a release.

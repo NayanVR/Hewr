@@ -74,6 +74,13 @@ export type StepAction = typeof StepAction.Type;
 const ProblemCode = Literals(["signed-out", "limit", "stopped", "failed"]);
 export type ProblemCode = typeof ProblemCode.Type;
 
+/**
+ * Something the app needs that a message changed. `id` is a part's, or `service.` and a service's key. grown: a database got
+ * room for more. risky: one was changed in a way that could lose what is saved.
+ */
+export const NeedChange = Struct({ id: String, name: String, change: Literals(["added", "dropped", "grown", "risky"]) });
+export type NeedChange = typeof NeedChange.Type;
+
 /** Fixed-size chat entries. Raw tool output is never in here; it is fetched with `chat.detail`. */
 export const ChatItem = Union([
   Struct({ id: Finite, kind: Literal("user"), text: String, about: optional(String) }),
@@ -82,6 +89,7 @@ export const ChatItem = Union([
   Struct({ id: Finite, kind: Literal("version"), sha: String, files: Finite }),
   /** The app went back: to a whole earlier version, or, with `undid`, to how it was without that one change. */
   Struct({ id: Finite, kind: Literal("restored"), label: String, undid: optional(String) }),
+  Struct({ id: Finite, kind: Literal("needs"), changes: Array(NeedChange) }),
   Struct({ id: Finite, kind: Literal("problem"), code: ProblemCode, text: String, resetsAt: optional(Finite), provider: optional(Provider) }),
 ]);
 export type ChatItem = typeof ChatItem.Type;
