@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
  * Looser than the real one on purpose: it allows two things with the same name, so making duplicates is caught.
  */
 export type FakeThing = Record<string, unknown> & { name: string };
-export type FakeScript = { id: string; tags: string[]; modified_on: string; metadata: any; code: string | null; files: Record<string, string>; public: boolean; secrets: Record<string, string> };
+export type FakeScript = { id: string; tags: string[]; modified_on: string; metadata: any; code: string | null; files: Record<string, string>; public: boolean; secrets: Record<string, string>; timers: string[] };
 export const ACCOUNT = "0123456789abcdef0123456789abcdef";
 
 export async function fakeCloudflare(port = 0) {
@@ -27,6 +27,8 @@ export async function fakeCloudflare(port = 0) {
     files,
     consumers,
     subdomain: null as string | null,
+    /** Free accounts have five for all apps together. */
+    timersLeft: 5,
     /** What is in a database: real SQLite, kept in memory. */
     database: (id: string) => {
       if (!databases.has(id)) databases.set(id, new DatabaseSync(":memory:"));
@@ -105,6 +107,13 @@ export async function fakeCloudflare(port = 0) {
         const jwt = Buffer.from(JSON.stringify({ manifest, done: missing.length === 0 })).toString("base64");
         return ok({ jwt, buckets: missing.length ? [missing] : [] });
       }
+      if (rest === "/schedules") {
+        const timers = (JSON.parse(raw) as { cron: string }[]).map(({ cron }) => cron);
+        if (!scripts.has(id)) return fail(404, 10007, "This Worker does not exist on your account.");
+        if (timers.length > fake.timersLeft) return fail(403, 10072, "You have exceeded the limit of 5 cron triggers.");
+        scripts.get(id)!.timers = timers;
+        return ok({ schedules: timers.map((cron) => ({ cron })) });
+      }
       if (rest?.startsWith("/secrets")) {
         const secrets = scripts.get(id)?.secrets;
         if (!secrets) return fail(404, 10007, "This Worker does not exist on your account.");
@@ -119,7 +128,7 @@ export async function fakeCloudflare(port = 0) {
         if (!done) return fail(400, 10000, "Files are missing");
         const code = metadata.main_module ? await (sent.get(metadata.main_module) as File).text() : null;
         const paths = Object.fromEntries(Object.entries<{ hash: string }>(manifest).map(([file, { hash }]) => [file, hash]));
-        scripts.set(id, { id, tags: metadata.tags, modified_on: stamp, metadata, code, files: paths, public: scripts.get(id)?.public ?? false, secrets: metadata.keep_bindings?.includes("secret_text") ? (scripts.get(id)?.secrets ?? {}) : {} });
+        scripts.set(id, { id, tags: metadata.tags, modified_on: stamp, metadata, code, files: paths, public: scripts.get(id)?.public ?? false, secrets: metadata.keep_bindings?.includes("secret_text") ? (scripts.get(id)?.secrets ?? {}) : {}, timers: scripts.get(id)?.timers ?? [] });
         return ok({ id, handlers: code ? ["fetch", ...(/\bqueue\(/.test(code) ? ["queue"] : [])] : [] });
       }
       if (!scripts.has(id)) return fail(404, 10007, "This Worker does not exist on your account.");

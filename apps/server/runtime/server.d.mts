@@ -6,4 +6,8 @@ export const readSteps: (root: string, key: string) => Step[];
 export const STEPS_TABLE: string;
 export const STEPS_DONE: string;
 export const compareSteps: (steps: Step[], done: { name: string; hash: string }[]) => { pending: Step[]; rewritten: string | null };
+export type Timed = { key: string; label: string; about: string; at: string; days: string[] | null; date: number | null; zone: string };
+export const schedulesOf: (list: { needs?: object; schedules?: unknown }) => { all: Timed[]; database: string | undefined };
+export const TIMER: string;
+export const RUNS: string;
 export const stepSql: (step: Step) => string;

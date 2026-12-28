@@ -7,7 +7,7 @@ import * as git from "./git.ts";
 import { listen } from "./hub.ts";
 import * as parts from "./parts.ts";
 import * as providers from "./providers.ts";
-import { previewState, watch } from "./preview.ts";
+import { previewState, tryNow, watch } from "./preview.ts";
 import { exec } from "./proc.ts";
 import * as apps from "./projects.ts";
 
@@ -136,6 +136,8 @@ export const handlers = Api.toLayer({
     load(id).pipe(Effect.flatMap((project) => finish(parts.connectService(project, service, where, values).pipe(Effect.tap(() => retry(project, where)))))),
   "services.disconnect": ({ id, service, where }) =>
     load(id).pipe(Effect.flatMap((project) => finish(parts.disconnectService(project, service, where).pipe(Effect.tap(() => retry(project, where)))))),
+
+  "schedules.try": ({ id, schedule }) => load(id).pipe(Effect.flatMap(() => tryNow(id, schedule))),
 
   "preview.restart": ({ id }) => load(id).pipe(Effect.flatMap((project) => finish(work.reshow(project)))),
 });

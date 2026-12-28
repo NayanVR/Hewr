@@ -1,8 +1,9 @@
 import type { ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
-import type { PreviewState } from "@hewr/contracts";
+import { type PreviewState, Refused } from "@hewr/contracts";
 import { Cause, Data, Deferred, Effect, Fiber, Semaphore } from "effect";
 import { dataDir, nodeEnv, pnpmPath, serverRoot } from "./env.ts";
 import { hasServer } from "../runtime/server.mjs";
@@ -17,7 +18,7 @@ export class PreviewFailed extends Data.TaggedError("PreviewFailed")<{ message: 
 export type Target = { id: string; path: string; port: number };
 
 /** One attempt at a preview, from installing until it stops. `settled` is when there is nothing left to wait for. */
-type Running = { settled: Deferred.Deferred<void>; fiber: Fiber.Fiber<void> | null };
+type Running = { settled: Deferred.Deferred<void>; fiber: Fiber.Fiber<void> | null; child: ChildProcess | null };
 /** `lock` is held for as long as anything of a preview is left, so the next one finds the folder and the port free. */
 type Entry = { state: PreviewState; running: Running | null; lock: Semaphore.Semaphore; usedAt: number };
 const entries = new Map<string, Entry>();
@@ -111,11 +112,11 @@ const serve = Effect.fnUntraced(function* (project: Target, port: number) {
     child.once("error", (error) => fail(error.message));
     child.once("close", () => fail(stderr.trim() || "The preview stopped."));
   });
-  return closed;
+  return { child, closed };
 });
 
 /** A preview's whole life. It only ends by failing or by being interrupted, and either way the dev server goes with it. */
-const live = Effect.fnUntraced(function* (project: Target, settled: Deferred.Deferred<void>) {
+const live = Effect.fnUntraced(function* (project: Target, running: Running) {
   if (!existsSync(join(project.path, "node_modules", ".modules.yaml"))) {
     set(project.id, "installing");
     yield* installPackages(project.path);
@@ -126,13 +127,29 @@ const live = Effect.fnUntraced(function* (project: Target, settled: Deferred.Def
   }
   set(project.id, "starting");
   const port = yield* choosePort(project.port);
-  const closed = yield* serve(project, port);
+  const { child, closed } = yield* serve(project, port);
+  running.child = child;
   set(project.id, "ready", { url: `http://127.0.0.1:${port}` });
-  yield* Deferred.succeed(settled, undefined);
+  yield* Deferred.succeed(running.settled, undefined);
   closeOldest();
   yield* Effect.promise(() => closed);
   return yield* new PreviewFailed({ message: "The preview stopped." });
 }, Effect.scoped);
+
+/** Has the app on screen do something it would do by itself. */
+export const tryNow = Effect.fnUntraced(function* (id: string, schedule: string) {
+  const child = entryOf(id).state.phase === "ready" ? entryOf(id).running?.child : null;
+  if (!child?.connected) return yield* new Refused({ message: "The preview isn’t running yet. Open Build, wait until you see your app, then try again." });
+  return yield* Effect.callback<{ worked: boolean; said: string }, Refused>((resume) => {
+    const ask = randomUUID();
+    const heard = (message: any) => message?.id === ask && resume(Effect.succeed({ worked: message.state === "done", said: String(message.said) }));
+    const gone = () => resume(new Refused({ message: "The preview stopped before this was done. Try again." }));
+    child.on("message", heard);
+    child.once("close", gone);
+    child.send({ id: ask, run: schedule });
+    return Effect.sync(() => void child.off("message", heard).off("close", gone));
+  }).pipe(Effect.timeoutOrElse({ duration: "2 minutes", orElse: () => Effect.fail(new Refused({ message: "This takes too long. Ask in the chat to have it made quicker." })) }));
+});
 
 /** Make sure the preview is running, and wait until it is up or has failed. Safe to call any time; concurrent calls share the work. */
 export const openPreview = (project: Target): Effect.Effect<void> =>
@@ -148,9 +165,9 @@ export const openPreview = (project: Target): Effect.Effect<void> =>
 
 /** The preview outlives whoever asked for it, so it runs on its own. */
 function begin(project: Target, entry: Entry): Running {
-  const running: Running = { settled: Deferred.makeUnsafe(), fiber: null };
+  const running: Running = { settled: Deferred.makeUnsafe(), fiber: null, child: null };
   entry.running = running;
-  running.fiber = live(project, running.settled).pipe(
+  running.fiber = live(project, running).pipe(
     entry.lock.withPermit,
     Effect.catchCause((cause) =>
       Effect.sync(() => {

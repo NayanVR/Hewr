@@ -210,10 +210,17 @@ test("a message that changes what the app needs leaves a card in its own chat, a
   await done(one, "needs", 3);
   assert.deepEqual(cards(one).slice(1), [["database.orders grown: Orders"], ["database.orders risky: Orders"]]);
 
+  const timed = (at: string) => JSON.stringify({ needs: orders, schedules: { bills: { at, zone: "Asia/Kolkata" } }, by: "file:hewr.json now" });
+  await send(first, timed("09:00"));
+  await done(one, "needs", 4);
+  await send(first, timed("10:00"));
+  await done(one, "needs", 5);
+  assert.deepEqual(cards(one).slice(3), [["service.whatsapp dropped: WhatsApp", "schedule.bills added: Bills"], ["schedule.bills changed: Bills"]]);
+
   // A list nobody can read announces nothing.
   await send(first, "not a list file:hewr.json now");
-  await done(one, "version", 6);
-  assert.equal(cards(one).length, 3);
+  await done(one, "version", 8);
+  assert.equal(cards(one).length, 5);
   assert.equal(cards(two).length, 0);
   assert.ok(second);
   await window.close();

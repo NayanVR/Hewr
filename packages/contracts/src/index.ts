@@ -75,10 +75,10 @@ const ProblemCode = Literals(["signed-out", "limit", "stopped", "failed"]);
 export type ProblemCode = typeof ProblemCode.Type;
 
 /**
- * Something the app needs that a message changed. `id` is a part's, or `service.` and a service's key. grown: a database got
+ * Something the app needs that a message changed. `id` is a part's, or `service.` or `schedule.` and a key. changed: when or how. grown: a database got
  * room for more. risky: one was changed in a way that could lose what is saved.
  */
-export const NeedChange = Struct({ id: String, name: String, change: Literals(["added", "dropped", "grown", "risky"]) });
+export const NeedChange = Struct({ id: String, name: String, change: Literals(["added", "dropped", "changed", "grown", "risky"]) });
 export type NeedChange = typeof NeedChange.Type;
 
 /** `one` and `many` have options to choose from. Every question may be left open. */
@@ -164,6 +164,22 @@ export const Service = Struct({
   preview: Boolean,
 });
 export type Service = typeof Service.Type;
+/** Something the app does by itself, without anyone opening it. */
+export const Schedule = Struct({
+  key: String,
+  label: String,
+  about: String,
+  /** "09:15" or "hourly", in `zone`. On every day, or on the days of the week, or the day of the month, given here. */
+  at: String,
+  days: NullOr(Array(String)),
+  date: NullOr(Finite),
+  zone: String,
+  /** offline: the app itself isn't online. waiting: the version online doesn't do this yet. unknown: could not be checked. */
+  online: Literals(["on", "waiting", "offline", "unknown"]),
+  /** The last time online. `said` is what the app noted about it, or the error. cut: it never finished. */
+  last: NullOr(Struct({ at: Finite, state: Literals(["running", "done", "failed", "cut"]), said: String })),
+});
+export type Schedule = typeof Schedule.Type;
 /** The app on the internet. `at` is when it was last put there. */
 export const SiteView = Struct({
   url: NullOr(String),
@@ -178,6 +194,7 @@ export const PartsView = Struct({
   toolsReady: Boolean,
   parts: Array(Part),
   services: Array(Service),
+  schedules: Array(Schedule),
   /** Null when the app is not online. */
   site: NullOr(SiteView),
   plan: NullOr(PartsPlan),
@@ -277,6 +294,9 @@ export class Api extends RpcGroup.make(
 
   Rpc.make("services.connect", { payload: { ...project, ...service, values: Record(short(60), short(5_000)) }, success: PartsView, error: Refused }),
   Rpc.make("services.disconnect", { payload: { ...project, ...service }, success: PartsView, error: Refused }),
+
+  /** Do something the app does by itself right now, in the preview. */
+  Rpc.make("schedules.try", { payload: { ...project, schedule: short(40) }, success: Struct({ worked: Boolean, said: String }), error: Refused }),
 
   Rpc.make("preview.restart", { payload: project, error: Refused }),
 ).middleware(Authorized) {}

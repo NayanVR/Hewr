@@ -1,15 +1,15 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { extname, join, relative, sep } from "node:path";
-import type { PartChange, SiteView } from "@hewr/contracts";
+import type { PartChange, Schedule, SiteView } from "@hewr/contracts";
 import { Effect } from "effect";
-import { bindingOf, compareSteps, readSteps, RUNTIME, type Step, STEPS_DONE, STEPS_TABLE, stepSql } from "../runtime/server.mjs";
+import { bindingOf, compareSteps, readSteps, RUNS, RUNTIME, type Step, STEPS_DONE, STEPS_TABLE, stepSql, TIMER } from "../runtime/server.mjs";
 import * as cloudflare from "./cloudflare.ts";
 import { appLock } from "./copies.ts";
 import type { ProjectRow } from "./db.ts";
 import { dataDir, nodeEnv, projectsDir, serverRoot } from "./env.ts";
 import * as git from "./git.ts";
-import { keyOf, kindOf, nameOf, readNeeds } from "./needs.ts";
+import { keyOf, kindOf, nameOf, readNeeds, readSchedules } from "./needs.ts";
 import { installPackages } from "./preview.ts";
 import { Problem } from "./problem.ts";
 import { exec } from "./proc.ts";
@@ -42,14 +42,15 @@ function note(project: Target, record: Record) {
   writeFileSync(recordFile(project), JSON.stringify(record));
 }
 
-/** `uses`: the parts it can reach, which must therefore not be removed. */
-export type Online = { script: string; sha: string | null; uses: Set<string> };
+/** `uses`: the parts it can reach, which must therefore not be removed. `does`: what it does by itself. */
+export type Online = { script: string; sha: string | null; uses: Set<string>; does: Set<string> };
 export const find = Effect.fnUntraced(function* (project: Target, connection: Connection) {
   const tag = tagOf(project);
   const script = (yield* cloudflare.scripts(connection)).find(({ tags }) => tags.includes(tag));
   if (!script) return null;
   const tagged = (start: string) => script.tags.find((t) => t.startsWith(start))?.slice(start.length) ?? "";
-  return { script: script.id, sha: tagged("version-") || null, uses: new Set(tagged("uses-").split("+").filter(Boolean)) } satisfies Online;
+  const many = (start: string) => new Set(tagged(start).split("+").filter(Boolean));
+  return { script: script.id, sha: tagged("version-") || null, uses: many("uses-"), does: many("does-") } satisfies Online;
 });
 
 /** `online` is undefined when Cloudflare couldn't be asked. */
@@ -65,6 +66,28 @@ export const view = Effect.fnUntraced(function* (project: Target, online: Online
   return site(record?.sha === online.sha && online.sha === now ? "current" : "behind");
 });
 
+/** An app has a quarter of an hour. */
+const LONGEST = 20 * 60_000;
+/** What the app does by itself, and how that went last time. `cloud`: where its databases are. */
+export const schedules = Effect.fnUntraced(function* (project: Target, connection: Connection | null, online: Online | null | undefined, cloud: Map<string, string> | null) {
+  const { all, database } = yield* readSchedules(project.path);
+  if (!all.length) return [];
+  const place = online?.does.size ? cloud?.get(database) : undefined;
+  const runs: any[] | null = !connection || !place
+    ? []
+    : yield* cloudflare.query(connection, place, RUNS).pipe(Effect.catch((problem) => Effect.succeed(/no such table/i.test(problem.detail) ? [] : null)));
+  // Cut off before its timer was set: it is there, but nothing wakes it.
+  const awake = online && (recorded(project)?.sha ?? (recorded(project) ? null : online.sha)) === online.sha;
+  return all.map((one): Schedule => {
+    const last = runs?.find(({ name }) => name === one.key);
+    return {
+      ...one,
+      online: online === null ? "offline" : !online || !runs ? "unknown" : awake && online.does.has(one.key) ? "on" : "waiting",
+      last: last ? { at: last.at, state: last.state === "running" && Date.now() - last.at > LONGEST ? "cut" : last.state, said: last.said } : null,
+    };
+  });
+});
+
 /* ---------- getting a version ready ---------- */
 
 const UNREADY = "Your app couldn’t be made ready to go online. Ask in the chat to have it fixed, then try again.";
@@ -72,6 +95,8 @@ const UNREADY = "Your app couldn’t be made ready to go online. Ask in the chat
 export type Ready = {
   sha: string;
   uses: string[];
+  /** What it does by itself. */
+  does: string[];
   /** Per database, what still has to be done to it. */
   steps: { id: string; cloudId: string; pending: Step[] }[];
 };
@@ -136,7 +161,18 @@ export const prepare = Effect.fnUntraced(function* (project: Target, connection:
     const { code, out: log } = yield* exec(process.execPath, [join(serverRoot, "runtime/build.mjs"), out], { cwd, env: nodeEnv(), timeout: 5 * 60_000 });
     if (code !== 0) return yield* new Problem(UNREADY, log.trim().slice(-4_000));
     const hasServer = existsSync(join(out, "server.js"));
-    const ready: Ready = { sha, uses: hasServer ? [...needs.keys()] : [], steps };
+    const timed = hasServer ? (yield* readSchedules(cwd)).all : [];
+    const ready: Ready = { sha, uses: hasServer ? [...needs.keys()] : [], does: timed.map(({ key }) => key), steps };
+    const begins = timed.filter(({ key }) => !online?.does.has(key));
+    if (begins.length) {
+      changes.push({
+        id: "schedules",
+        title: "Let your app do things by itself",
+        effect: `Without anyone opening it: ${begins.map(({ label }) => label).join(", ")}. The first time can take a quarter of an hour longer.`,
+        cost: "Free. A free Cloudflare account has room for five apps that do this.",
+        danger: false,
+      });
+    }
 
     const news = online?.sha ? yield* git.labelsSince(project.path, online.sha).pipe(Effect.orElseSucceed(() => "")) : "";
     changes.unshift({
@@ -191,6 +227,7 @@ const filesIn = Effect.fnUntraced(function* (root: string) {
   return files;
 });
 
+const NO_ROOM = "Your app is online, but it can’t do things by itself yet. A free Cloudflare account has room for five apps that do. Take another one offline or choose Cloudflare’s paid plan, then update this one again.";
 const slug = (name: string) => name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-+|-+$/g, "") || "app";
 
 /**
@@ -203,7 +240,8 @@ export const release = Effect.fnUntraced(function* (project: Target, connection:
   // Never the name of something else in the account: that would replace it.
   const taken = new Set(all.map(({ id }) => id));
   const pretty = `${slug(project.name ?? "app")}-${short(project).slice(0, 4)}`;
-  const script = all.find(({ tags }) => tags.includes(tag))?.id ?? (taken.has(pretty) ? tag : pretty);
+  const mine = all.find(({ tags }) => tags.includes(tag));
+  const script = mine?.id ?? (taken.has(pretty) ? tag : pretty);
   if (script === tag && taken.has(tag) && !all.some(({ tags }) => tags.includes(tag))) return yield* new Problem("Something else in your Cloudflare account already has this app’s name.", tag);
 
   // Before anything is there, so that an app cut off halfway is not taken for one that never went online.
@@ -236,7 +274,7 @@ export const release = Effect.fnUntraced(function* (project: Target, connection:
         if (kind === "database") return { type: "d1", name, id: cloud.get(id) };
         return kind === "files" ? { type: "r2_bucket", name, bucket_name: cloud.get(id) } : { type: "queue", name, queue_name: `${tag}-${keyOf(id)}` };
       }),
-      tags: [tag, `version-${ready.sha}`, `uses-${ready.uses.join("+")}`],
+      tags: [tag, `version-${ready.sha}`, `uses-${ready.uses.join("+")}`, ...(ready.does.length ? [`does-${ready.does.join("+")}`] : [])],
     },
     code,
   );
@@ -244,7 +282,14 @@ export const release = Effect.fnUntraced(function* (project: Target, connection:
     if (kindOf(id) === "queue") yield* cloudflare.deliver(connection, queue, script, ready.uses.includes(id) && handlers.includes("queue"));
   }
   const url = yield* cloudflare.makePublic(connection, script, `hewr-${crypto.randomUUID().slice(0, 8)}`);
-  note(project, { account: connection.account, url, sha: ready.sha, at: Date.now() });
+  const done = { account: connection.account, url, at: Date.now() };
+  if (ready.does.length || mine?.tags.some((t) => t.startsWith("does-"))) {
+    note(project, { ...done, sha: recorded(project)?.sha ?? null }); // Not finished until this has worked too, so the page keeps offering to update.
+    yield* cloudflare
+      .setTimers(connection, script, ready.does.length ? [TIMER] : [])
+      .pipe(Effect.mapError((problem) => (/cron|limit/i.test(problem.detail) ? new Problem(NO_ROOM, problem.detail) : problem)));
+  }
+  note(project, { ...done, sha: ready.sha });
   rmSync(output(project), { recursive: true, force: true });
 });
 

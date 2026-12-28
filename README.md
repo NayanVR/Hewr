@@ -45,7 +45,9 @@ version 3. Import from `effect/Schema` by name in contracts: destructuring `Sche
 - **The subscription is the user's.** We run their installed `claude` or `codex`, which signs itself in. Never read, store or
   forward its credentials, and never pass on API keys found in the environment.
 - **Loopback and a token.** The server listens on 127.0.0.1 only, and every request presents the token, new at each launch.
-- **The AI stays inside the project.** Claude gets file tools plus a few pnpm commands. Codex gets a shell in a fence the
+- **The AI stays inside the project.** Claude gets file tools plus a few pnpm commands, and may read pages on
+  the internet, though not from this computer itself. Such a page could try to trick it into passing on the app's code or the chat;
+  `VOICE` warns it, but nothing enforces that. Other devices on the network can't be closed off yet (`CLOSED` in `claude.ts`). Codex gets a shell in a fence the
   computer enforces (`fence` in `codex.ts`): this app only, no internet, no keys. On Windows it can still look at the user's
   other files, because Codex won't run there otherwise, but not change them. Only `mayLeave` lets a command out. If the
   fence isn't confirmed, nothing runs. The app itself is not fenced: the preview runs what was built, like any program.
@@ -140,10 +142,25 @@ WhatsApp, payments, email: `"services": { "whatsapp": { "for": "Tells customers 
 - Taking an app offline removes its Worker, and the keys with it. The plan says so.
 - Anyone who may publish can make the app give a key away. Remember that when teams come.
 
+### Doing things by itself
+
+`"schedules": { "reminders": { "label": "Reminders", "at": "18:00", "zone": "Asia/Kolkata" } }` in `hewr.json`: every day, or with
+`days` or `date`; `at` can also be "hourly". `schedulesOf` in `runtime/server.mjs` is the one check on it, for every place that reads it.
+
+- **One Cloudflare timer per app**, every quarter of an hour. A free account has five for all apps together, and they only know UTC.
+  `runtime/schedule.mjs` is built into the app's server and decides what is due in the person's own time zone. An app without
+  schedules gets none of it.
+- **How it went is in the app's own database**, in `_hewr_runs`: the last time of each, and the few words the app gave back. That is
+  why a schedule needs a database. The same row makes sure that a moment Cloudflare delivers twice is done once.
+- **Nothing starts by itself in the preview.** "Try it now" does one at once, with the preview's own information (`tryNow`).
+- When the account has no timer left, the app does go online. The page says what is missing, and updating again finishes it.
+- Free accounts allow 10 ms of computing and 50 calls to other companies each time, so the AI is told to do at most 40.
+- A new timer can take 15 minutes to start. Limits checked 2026-12-29 on developers.cloudflare.com; not tried on a real account yet.
+
 ### Cards in the chat
 
 When a message is joined, `cards.ts` compares `hewr.json` and the database steps just before and just after, and posts what changed
-in that chat: something new, something dropped, a database that grew, or one that could lose what is saved. It is worked out from
+in that chat: something new, something dropped, another time for something it does by itself, a database that grew, or one that could lose what is saved. It is worked out from
 the app, not from what the AI says. The chat item holds only what changed; `Needs.tsx` draws today's state from the same data and
 the same pieces as the Online page, so doing it in one place shows in both. The AI never writes the screen itself.
 

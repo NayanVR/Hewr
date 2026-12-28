@@ -179,10 +179,13 @@ export const status = Effect.fnUntraced(function* (project: Target, earlier: Par
   let cloud: Map<string, string> | null = null;
   let online: site.Online | null | undefined;
   let using: PartsView["services"] = [];
+  let timed: PartsView["schedules"] = [];
   yield* Effect.gen(function* () {
     recorded = readRecord(project) ?? recorded;
     needs = yield* readNeeds(project.path);
-    using = yield* services.view(project, null, site.recorded(project) ? undefined : null);
+    const there = site.recorded(project) ? undefined : null;
+    using = yield* services.view(project, null, there);
+    timed = yield* site.schedules(project, null, there, null);
     // An app that needs nothing costs nothing: no request is made for it.
     if (!cloudflare.connection() || !(needs.size || existsSync(folder(project)))) return;
     const connection = yield* cloudflare.current;
@@ -190,6 +193,7 @@ export const status = Effect.fnUntraced(function* (project: Target, earlier: Par
       yield* sameAccount(project, recorded, connection);
       [cloud, online] = yield* everything(project, connection);
       if (using.length) using = yield* services.view(project, connection, online);
+      if (timed.length) timed = yield* site.schedules(project, connection, online, cloud);
     }
   }).pipe(
     Effect.catchCause((cause) =>
@@ -198,7 +202,7 @@ export const status = Effect.fnUntraced(function* (project: Target, earlier: Par
       }),
     ),
   );
-  const view: PartsView = { account: cloudflare.connection()?.name ?? null, toolsReady: toolsReady(), parts: partsOf(needs, recorded, cloud, online), services: using, site: yield* site.view(project, online), plan: null, problem };
+  const view: PartsView = { account: cloudflare.connection()?.name ?? null, toolsReady: toolsReady(), parts: partsOf(needs, recorded, cloud, online), services: using, schedules: timed, site: yield* site.view(project, online), plan: null, problem };
   return view;
 });
 

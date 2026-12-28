@@ -5,6 +5,7 @@ import { cn } from "cn";
 import { api, attempt } from "./api.ts";
 import { ago } from "./Home.tsx";
 import { Connect, Doing, History, isPending, Parts, Review, Trouble, useWork, type Work } from "./Parts.tsx";
+import { Schedules } from "./Schedules.tsx";
 import { Services } from "./Services.tsx";
 import { useApp } from "./store.ts";
 
@@ -31,6 +32,11 @@ export function Online() {
       {view && view.services.length > 0 && (
         <Section title="Services it works with">
           <Services view={view} work={work} />
+        </Section>
+      )}
+      {view && view.schedules.length > 0 && (
+        <Section title="What it does by itself">
+          <Schedules view={view} />
         </Section>
       )}
       <Section title="What people type into it">

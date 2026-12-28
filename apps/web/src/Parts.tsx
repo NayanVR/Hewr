@@ -22,7 +22,7 @@ const STATE: Record<Part["state"], string> = {
 };
 const PENDING = new Set<Part["state"]>(["new", "unfinished", "missing", "leaving"]);
 export const needsAttention = (view: PartsView | null) =>
-  !!view && (view.problem !== null || view.parts.some((part) => PENDING.has(part.state)) || view.services.some((service) => service.online === "needed"));
+  !!view && (view.problem !== null || view.parts.some((part) => PENDING.has(part.state)) || view.services.some((service) => service.online === "needed") || view.schedules.some(({ online, last }) => online === "on" && (last?.state === "failed" || last?.state === "cut")));
 
 /** Cloudflare's own page for making a key, already filled in with only what Hewr needs. */
 const KEY_PAGE = `https://dash.cloudflare.com/profile/api-tokens?${new URLSearchParams({

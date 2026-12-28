@@ -4,7 +4,8 @@ import { request as httpRequest } from "node:http";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { bindingOf, bundleServer, compareSteps, hasServer, readSteps, RUNTIME, STEPS_DONE, STEPS_TABLE, stepSql } from "./server.mjs";
+import { NOW } from "./schedule.mjs";
+import { bindingOf, bundleServer, compareSteps, hasServer, readSteps, RUNS, RUNTIME, STEPS_DONE, STEPS_TABLE, stepSql } from "./server.mjs";
 
 /** Vite writes paths with /, and Windows with \\. */
 const slashes = (path) => path.replaceAll("\\", "/");
@@ -91,6 +92,19 @@ export function localServer({ vite, root, data, keys, runtime, report: tell }) {
 
   return {
     refresh,
+    /** Does something the app would do by itself, right now. Gives back how that went. */
+    async run(key) {
+      await turn;
+      if (failure || !mf) throw failure ?? new Error("The server is not running.");
+      const db = bindingOf(readNeeds(root).find(([, { type }]) => type === "database")?.[0] ?? "");
+      const time = Date.now();
+      await (await mf.getWorker()).scheduled({ cron: NOW + key, scheduledTime: new Date(time) });
+      const { results } = await (await mf.getD1Database(db)).prepare(`${RUNS} WHERE name = ? AND at = ?`).bind(key, time).all();
+      if (!results[0]) throw new Error(`"${key}" is not in this version of the app.`);
+      const { state, said } = results[0];
+      if (state === "failed") report(`"${key}" failed when it was tried: ${said}`);
+      return { state, said };
+    },
     dispose: () => mf?.dispose(),
     concerns: (changed) => {
       const file = slashes(changed);

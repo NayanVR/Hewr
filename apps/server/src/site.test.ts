@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Effect } from "effect";
 import { fakeCloudflare } from "./cloudflare.fake.ts";
 import { cleanUp, freePort } from "./fake.ts";
@@ -38,7 +38,7 @@ const parts = await import("./parts.ts");
 const site = await import("./site.ts");
 const git = await import("./git.ts");
 const cloudflare = await import("./cloudflare.ts");
-const { openPreview, closePreview, previewState, restartPreview } = await import("./preview.ts");
+const { openPreview, closePreview, previewState, restartPreview, tryNow } = await import("./preview.ts");
 const { killAll } = await import("./proc.ts");
 const run = Effect.runPromise;
 const KEY = "test-token-0123456789-abcdefghij";
@@ -247,6 +247,66 @@ test("apps", { concurrency: true }, (t) => Promise.all([
     assert.equal(await size(), null);
     closePreview(a.project.id);
   }),
+  t.test("an app does things by itself: what is due, once, and how it went", async () => {
+    const code = `export default {
+      fetch: () => new Response("hi"),
+      async scheduled({ cron }, env) {
+        if (cron === "bills") throw new Error("no " + env.EMAIL_KEY);
+        await env.SHOP_ORDERS.prepare("INSERT INTO orders (item) VALUES (?)").bind(cron).run();
+        return "1 sent";
+      },
+    };`;
+    const list = (schedules: object) => JSON.stringify({ needs: { "shop-orders": { type: "database" } }, schedules, services: { email: { keys: { EMAIL_KEY: { label: "Key" } } } } });
+    const both = { reminders: { at: "18:00", zone: "Asia/Kolkata" }, bills: { label: "Monthly bills", at: "09:15", date: 1, zone: "America/New_York" } };
+    const a = await app({ "server/index.ts": code, [`${STEPS}/0001_orders.sql`]: FIRST, "hewr.json": list(both) });
+    const { db } = a.addParts();
+    const seen = async () => (await run(parts.status(a.project))).schedules.map((s) => [s.key, s.online, s.last?.state ?? null]);
+    assert.deepEqual(await seen(), [["reminders", "offline", null], ["bills", "offline", null]]);
+
+    // No timer left in the account: the app is online, the page says what is missing, and updating again finishes it.
+    fake.timersLeft = 0;
+    const plan = await a.plan();
+    assert.match(plan.changes.find((c) => c.id === "schedules")!.effect, /Reminders, Monthly bills/);
+    const full = await run(parts.apply(a.project, plan.id));
+    fake.timersLeft = 5;
+    assert.match(full.problem!.text, /room for five/);
+    assert.equal(full.site?.state, "behind");
+    assert.ok(full.site?.url);
+    assert.deepEqual((await seen()).map((s) => s[1]), ["waiting", "waiting"]);
+    await a.publish();
+    assert.deepEqual(a.script()!.timers, ["*/15 * * * *"]);
+    assert.deepEqual(await seen(), [["reminders", "on", null], ["bills", "on", null]]);
+
+    // The very code that went online, woken at different moments, with the pretend account's database behind it.
+    const file = join(home, `${a.project.id}.mjs`);
+    writeFileSync(file, a.script()!.code!);
+    const worker = (await import(pathToFileURL(file).href)).default;
+    const prepare = (sql: string, values: any[] = []): any => ({
+      bind: (...next: any[]) => prepare(sql, next),
+      run: async () => db.prepare(sql).run(...values),
+      all: async () => ({ results: db.prepare(sql).all(...values) }),
+    });
+    const wake = (time: string) => worker.scheduled({ cron: "*/15 * * * *", scheduledTime: Date.parse(time) }, { SHOP_ORDERS: { prepare }, EMAIL_KEY: SECRET }, {});
+    const made = () => db.prepare("SELECT count(*) n FROM orders").get()!.n;
+    await wake("2026-12-29T18:00:00Z"); // Six in the evening, but in London.
+    assert.equal(made(), 0);
+    await wake("2026-12-29T12:30:00Z");
+    await wake("2026-12-29T12:30:00Z"); // Cloudflare does this now and then.
+    assert.equal(made(), 1);
+    await wake("2027-07-01T13:15:00Z"); // Summer time in New York.
+    const { schedules } = await run(parts.status(a.project));
+    assert.deepEqual(schedules.map((s) => [s.last?.state, s.last?.said]), [["done", "1 sent"], ["failed", "no •••"]]);
+    await wake("2027-01-01T13:15:00Z"); // An hour early in winter.
+    assert.equal((await run(parts.status(a.project))).schedules[1]!.last?.at, Date.parse("2027-07-01T13:15:00Z"));
+
+    await a.change("Not any more", { "hewr.json": list({}) });
+    await a.publish();
+    assert.deepEqual(a.script()!.timers, []);
+    for (const bad of [{ x: { at: "09:07" } }, { x: { at: "09:00", zone: "Mars/Base" } }, { x: { at: "09:00", days: ["Mon"] } }, { X: { at: "09:00" } }]) {
+      await a.change("Bad", { "hewr.json": list(bad) });
+      assert.match((await run(parts.status(a.project))).problem?.detail ?? "", /schedules\./);
+    }
+  }),
   t.test("the preview runs the server too, and follows it as it changes", async () => {
     const a = await app({});
     const target = { ...a.project, port: await freePort() };
@@ -288,6 +348,24 @@ test("apps", { concurrency: true }, (t) => Promise.all([
     closePreview(id);
   }),
 ]).then(() => {}));
+
+// Not among the others: only two previews stay open at once, and those use both.
+test("in the preview, it does what it would do by itself when asked", async () => {
+  const code = `export default { fetch: async (r, env) => Response.json((await env.SHOP_ORDERS.prepare("SELECT item FROM orders").all()).results), async scheduled({ cron }, env) {
+    if (cron === "bills") throw new Error("it broke");
+    await env.SHOP_ORDERS.prepare("INSERT INTO orders (item) VALUES (?)").bind(cron).run();
+    return "1 sent";
+  } };`;
+  const a = await app({ "server/index.ts": code, [`${STEPS}/0001_orders.sql`]: FIRST, "hewr.json": JSON.stringify({ needs: { "shop-orders": { type: "database" } }, schedules: { reminders: { at: "18:00" }, bills: { at: "hourly" } } }) });
+  const target = { ...a.project, port: await freePort() };
+  await assert.rejects(run(tryNow(a.project.id, "reminders")), /isn’t running yet/);
+  await run(openPreview(target));
+  assert.deepEqual(await run(tryNow(a.project.id, "reminders")), { worked: true, said: "1 sent" });
+  assert.deepEqual(await (await fetch(`http://127.0.0.1:${target.port}/api/`)).json(), [{ item: "reminders" }]);
+  assert.deepEqual(await run(tryNow(a.project.id, "bills")), { worked: false, said: "it broke" });
+  assert.equal((await run(tryNow(a.project.id, "nothing"))).worked, false);
+  closePreview(a.project.id);
+});
 
 test("an app that doesn't build leaves what is online alone, and cut-off publishing is noticed", async () => {
   const a = await app({});

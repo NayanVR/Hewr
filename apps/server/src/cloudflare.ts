@@ -249,6 +249,10 @@ export const putSecret = (to: Connection, script: string, name: string, text: st
   inAccount(to, `/workers/scripts/${script}/secrets`, { method: "PUT", body: { name, text, type: "secret_text" }, seconds: 30 });
 export const deleteSecret = (to: Connection, script: string, name: string) => inAccount(to, `/workers/scripts/${script}/secrets/${name}`, { method: "DELETE" });
 
+/** The moments at which Cloudflare wakes the app. */
+export const setTimers = (to: Connection, script: string, timers: string[]) =>
+  inAccount(to, `/workers/scripts/${script}/schedules`, { method: "PUT", body: timers.map((cron) => ({ cron })), seconds: 30 });
+
 export const query = (to: Connection, database: string, sql: string) =>
   Effect.map(inAccount(to, `/d1/database/${database}/query`, { method: "POST", body: { sql }, seconds: 60 }), (results) => (results?.[0]?.results ?? []) as any[]);
 

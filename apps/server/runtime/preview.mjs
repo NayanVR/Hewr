@@ -15,11 +15,17 @@ const { dependencies = {} } = createRequire(join(root, "package.json"))("./packa
 const include = ["lucide-react", "clsx", "tailwind-merge", "class-variance-authority"].filter((d) => d in dependencies);
 
 /** Only Hewr can download things, so it is asked to. */
+let answered = () => {};
 const runtime = () =>
   new Promise((resolve, reject) => {
-    process.once("message", ({ path, error }) => (path ? resolve(path) : reject(new Error(error))));
+    answered = ({ path, error }) => (path ? resolve(path) : reject(new Error(error)));
     process.send("server");
   });
+process.on("message", async (message) => {
+  if (!message.run) return answered(message);
+  const { id, run } = message;
+  process.send({ id, ...(await local.run(run).catch((error) => ({ state: "failed", said: error.message }))) });
+});
 
 let local = null;
 const ID = "/@hewr/bridge";

@@ -2,12 +2,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PartKind } from "@hewr/contracts";
 import { Effect, Schema } from "effect";
-import { bindingOf } from "../runtime/server.mjs";
+import { bindingOf, schedulesOf, type Timed } from "../runtime/server.mjs";
 import { Problem } from "./problem.ts";
 
 /**
  * What an app needs outside this computer: `hewr.json`, the one file with which the AI can ask for something. `needs` are
- * made in the user's Cloudflare account; `services` are other companies', where the user has an account of their own.
+ * made in the user's Cloudflare account; `schedules` is what it does by itself; `services` are other companies', where the user has an account of their own.
  */
 
 // Also keeps `${…}` out of OpenTofu's files, where it would be run as an expression.
@@ -24,6 +24,8 @@ const Wanted = Schema.Struct({
 export type Wanted = typeof Wanted.Type;
 const NeedsFile = Schema.fromJsonString(
   Schema.Struct({
+    /** Checked by `schedulesOf`, which the preview and the app itself use too. */
+    schedules: Schema.optional(Schema.Unknown),
     services: Schema.optional(
       Schema.Record(Schema.String, Wanted).check(
         Schema.makeFilter((services) => {
@@ -62,6 +64,7 @@ const read = (path: string) => {
       const parts = new Set(Object.keys(all.needs).map(bindingOf));
       const twice = Object.values(all.services ?? {}).flatMap(({ keys = {} }) => Object.keys(keys)).find((name) => parts.has(name));
       if (twice) throw new Error(`"${twice}" is both a key and a part`);
+      schedulesOf(all);
       return all;
     },
     catch: String,
@@ -72,6 +75,13 @@ export const readNeeds = Effect.fnUntraced(function* (path: string) {
   const { needs } = yield* read(path);
   return new Map(Object.entries(needs).map(([key, n]): [string, Need] => [idOf(n.type, key), { kind: n.type, key, label: n.label }]));
 });
+
+/** What it does by itself, and the part where it notes how that went. */
+export const readSchedules = (path: string) =>
+  Effect.map(read(path), (list): { all: Timed[]; database: string } => {
+    const { all, database } = schedulesOf(list);
+    return { all, database: idOf("database", database ?? "") };
+  });
 
 export const nameOf = (id: string, needs: Map<string, Need>) => {
   const plain = needs.get(id)?.label ?? keyOf(id).replaceAll("-", " ");
