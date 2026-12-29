@@ -158,7 +158,7 @@ WhatsApp, payments, email: `"services": { "whatsapp": { "for": "Tells customers 
 - **Nothing starts by itself in the preview.** "Try it now" does one at once, with the preview's own information (`tryNow`).
 - When the account has no timer left, the app does go online. The page says what is missing, and updating again finishes it.
 - Free accounts allow 10 ms of computing and 50 calls to other companies each time, so the AI is told to do at most 40.
-- A new timer can take 15 minutes to start. Limits checked 2026-12-29 on developers.cloudflare.com; not tried on a real account yet.
+- A new timer can take 15 minutes to start. Limits checked 2026-12-29 on developers.cloudflare.com. Tried on a real account 2026-12-29: runs at 9:00, 9:15 and 9:30 each came 17 seconds late, one failing on purpose, and taking the app offline left nothing behind.
 
 ### Cards in the chat
 
