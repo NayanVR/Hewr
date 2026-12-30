@@ -13,7 +13,7 @@ jobs:
       matrix:
         files: ["codex", "{server,chats}", "{site,parts,preview,signin,translate}"]
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4

@@ -49,9 +49,9 @@ export async function fakeCloudflare(port = 0) {
     /** Names left out of lists although they exist, as if an answer came back incomplete. */
     hidden: new Set<string>(),
     close: () => {
-      kept.clean();
       server.closeAllConnections();
       server.close();
+      kept.clean(); // Last: if this fails, nothing is left running that keeps the tests from ending.
     },
   };
   /** Starts the code that was sent, with what it asked to be given. Secrets are read when they are used, because they change in between. */

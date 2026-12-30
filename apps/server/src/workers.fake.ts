@@ -80,6 +80,7 @@ function storage(folder: string) {
       kv.clear();
       db = new DatabaseSync(file);
     },
+    close: () => db.close(),
     restart() {
       if (!next) return;
       db.close();
@@ -113,7 +114,10 @@ export function objects() {
       Object.assign(space, { of, env });
       live.clear();
     },
-    clean: () => rmSync(home, { recursive: true, force: true }),
+    clean() {
+      for (const store of stores.values()) store.close(); // Windows doesn't delete a file that is open.
+      rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+    },
   };
   return space;
 }
