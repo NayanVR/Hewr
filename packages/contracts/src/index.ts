@@ -1,6 +1,6 @@
 // Named imports, not destructured from `Schema`: that would put all of it in the UI's bundle.
 import {
-  Array, Boolean, Finite, Int, isGreaterThan, isMaxLength, isMinLength, isPattern, isStartingWith, isUUID, Literal, Literals, NullOr, optional, Record,
+  Array, Boolean, Finite, Int, isBetween, isGreaterThan, isMaxLength, isMinLength, isPattern, isStartingWith, isUUID, Literal, Literals, NullOr, optional, Record,
   String, Struct, TaggedError, Trim, Union,
 } from "effect/Schema";
 import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc";
@@ -119,10 +119,10 @@ export const ProjectEvent = Union([
   Struct({ t: Literal("item"), item: ChatItem }),
   Struct({ t: Literal("text"), id: Finite, delta: String }),
   Struct({ t: Literal("preview"), preview: PreviewState }),
+  /** What the app has online is being changed, or was. `parts.status` has the news. */
+  Struct({ t: Literal("parts") }),
   /** The app in the preview wanted to send something to another company. It was shown instead. */
   Struct({ t: Literal("shown"), shown: Shown }),
-  /** The one-time download before anything can go online, in MB. Null when it is over. */
-  Struct({ t: Literal("download"), progress: NullOr(Struct({ done: Finite, total: Finite })) }),
 ]);
 export type ProjectEvent = typeof ProjectEvent.Type;
 
@@ -139,11 +139,11 @@ export const Part = Struct({
   kind: PartKind,
   name: String,
   /**
-   * new: asked for, not made yet. working: it exists. unfinished: made, but Hewr was interrupted before noting it.
-   * missing: deleted outside Hewr. unused: holds data the app no longer uses. leaving: no longer needed, holds nothing.
+   * new: made when the app goes online. working: it exists. resting: the same, but the app isn't online. missing: deleted outside
+   * Hewr. unused: holds data the app no longer uses. leaving: no longer needed, holds nothing.
    * online: no longer needed, but the version that is online still uses it. unknown: could not be checked.
    */
-  state: Literals(["new", "working", "unfinished", "missing", "unused", "leaving", "online", "unknown"]),
+  state: Literals(["new", "working", "resting", "missing", "unused", "leaving", "online", "unknown"]),
 });
 export type Part = typeof Part.Type;
 export const PartChange = Struct({ id: String, title: String, effect: String, cost: String, danger: Boolean });
@@ -173,6 +173,8 @@ export const Service = Struct({
   online: Literals(["connected", "needed", "offline", "unknown"]),
   /** Whose account it is online, or what kind, as the service said when it was connected. Empty when that isn't known here. */
   whose: String,
+  /** How often a day the app may send something with it, and how often it did. Null when that isn't kept for it. */
+  limit: NullOr(Struct({ perDay: Finite, today: Finite })),
   /** Whether the preview has keys too, on this computer. */
   preview: Boolean,
 });
@@ -199,17 +201,19 @@ export const SiteView = Struct({
   at: NullOr(Finite),
   /** behind: the app has changed since. missing: deleted outside Hewr. unknown: could not be checked. */
   state: Literals(["current", "behind", "missing", "unknown"]),
+  /** Whether the link was seen working. A new one can take a few minutes. */
+  steady: Boolean,
 });
 export type SiteView = typeof SiteView.Type;
 export const PartsView = Struct({
   account: NullOr(String),
-  /** False until the first check has downloaded what it needs. */
-  toolsReady: Boolean,
   parts: Array(Part),
   services: Array(Service),
   schedules: Array(Schedule),
   /** Null when the app is not online. */
   site: NullOr(SiteView),
+  /** Whether Hewr is changing something of this right now. */
+  busy: Boolean,
   plan: NullOr(PartsPlan),
   problem: NullOr(PartsProblem),
 });
@@ -293,7 +297,7 @@ export class Api extends RpcGroup.make(
 
   /** What the app uses in the user's own cloud account. Every answer is the whole picture, problems included. */
   Rpc.make("parts.status", { payload: project, success: PartsView, error: Refused }),
-  /** `remove` lists parts holding data that the user explicitly chose to delete. */
+  /** Says what deleting these would do. */
   Rpc.make("parts.plan", { payload: { ...project, remove: Array(short(60)).check(isMaxLength(20)) }, success: PartsView, error: Refused }),
   /** Get the app ready to go online, or to be taken offline, and say what that means. Changes nothing yet. */
   Rpc.make("site.plan", { payload: { ...project, offline: Boolean }, success: PartsView, error: Refused }),
@@ -307,6 +311,8 @@ export class Api extends RpcGroup.make(
 
   Rpc.make("services.connect", { payload: { ...project, ...service, values: Record(short(60), short(5_000)) }, success: PartsView, error: Refused }),
   Rpc.make("services.disconnect", { payload: { ...project, ...service }, success: PartsView, error: Refused }),
+
+  Rpc.make("services.limit", { payload: { ...project, service: short(40), perDay: Int.check(isBetween({ minimum: 1, maximum: 10_000 })) }, success: PartsView, error: Refused }),
 
   /** Do something the app does by itself right now, in the preview. */
   Rpc.make("schedules.try", { payload: { ...project, schedule: short(40) }, success: Struct({ worked: Boolean, said: String }), error: Refused }),

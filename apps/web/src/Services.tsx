@@ -32,7 +32,7 @@ export const Services = ({ view, work }: { view: PartsView; work: Work }) => (
 /** The same card for each, whatever it is, on the Online page and in the chat: what it does, how it stands, what to do next. */
 export function ServiceCard({ service, work }: { service: Service; work: Work }) {
   const { id, doing, go } = work;
-  const { key, label, about, cost, prices, before, online, whose, preview } = service;
+  const { key, label, about, cost, prices, before, online, whose, limit, preview } = service;
   const disconnect = (where: Where) => go("services", "Disconnecting…", api("services.disconnect", { id, service: key, where }));
   const Icon = online === "connected" ? CircleCheck : CircleDashed;
   return (
@@ -65,6 +65,7 @@ export function ServiceCard({ service, work }: { service: Service; work: Work })
             </div>
           )}
         </div>
+        {online === "connected" && limit && <Limit key={limit.perDay} service={key} label={label} limit={limit} work={work} />}
         {!doing && (online === "needed" || online === "connected") && (
           <div className="flex flex-wrap gap-2">
             <Connect service={service} where="online" id={id} button={online === "needed" ? `Connect ${label}…` : "Use another account…"} />
@@ -85,6 +86,31 @@ export function ServiceCard({ service, work }: { service: Service; work: Work })
         <Doing work={work} about="services" />
       </div>
     </div>
+  );
+}
+
+/** So that a mistake in the app can't run up a bill, or send people hundreds of messages. */
+function Limit({ service, label, limit: { perDay, today }, work }: { service: string; label: string; limit: NonNullable<Service["limit"]>; work: Work }) {
+  const [wanted, setWanted] = useState(String(perDay));
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    void work.go("services", "Changing the limit…", api("services.limit", { id: work.id, service, perDay: Number(wanted) }));
+  };
+  return (
+    <form onSubmit={submit} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <label className="flex items-center gap-2">
+        At most
+        <Input type="number" min={1} max={10_000} required aria-label={`The most ${label} may send in a day`} className="h-8 w-20" value={wanted} onChange={(event) => setWanted(event.target.value)} />
+        times a day
+      </label>
+      {wanted !== String(perDay) && !work.doing ? (
+        <Button type="submit" variant="outline" size="sm">
+          Save
+        </Button>
+      ) : (
+        <span className={today >= perDay ? "text-destructive" : "text-muted-foreground"}>{today >= perDay ? "Reached. It sends again tomorrow, or when you allow more." : `${today} in the last day`}</span>
+      )}
+    </form>
   );
 }
 
@@ -121,7 +147,7 @@ function Connect({ service, where, id, button }: { service: Service; where: Wher
           <DialogTitle>{where === "online" ? `Connect ${label}` : `Try ${label} in the preview`}</DialogTitle>
           <DialogDescription>
             {where === "online"
-              ? "This goes straight into your own Cloudflare account, for your app only. Nobody can read it back there, and the AI never sees it."
+              ? "This goes straight into your own Cloudflare account and is locked away there. Your app can use it, but never sees it, and neither does the AI."
               : "The preview already shows what would be sent. With keys it’s really sent, at most 20 a day, and may cost money, so use a test account if you have one. This is kept on this computer only, and the AI isn’t shown it."}
           </DialogDescription>
         </DialogHeader>

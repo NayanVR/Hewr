@@ -38,7 +38,8 @@ export function changesBetween(project: ProjectRow, before: Wants | null, after:
   }
   for (const [key, { label }] of before.schedules) if (!after.schedules.has(key)) changes.push({ id: `schedule.${key}`, name: label, change: "dropped" });
   // Until the app has been online, a database only holds what was typed in to try things out.
-  if (!recorded(project)?.sha) return changes;
+  const record = recorded(project);
+  if (!record?.sha && !record?.offline) return changes;
   for (const [id, steps] of after.steps) {
     const known = new Set(before.steps.get(id)?.map(({ name }) => name));
     const fresh = steps.filter(({ name }) => !known.has(name));

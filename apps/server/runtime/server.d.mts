@@ -11,3 +11,4 @@ export const schedulesOf: (list: { needs?: object; schedules?: unknown }) => { a
 export const TIMER: string;
 export const RUNS: string;
 export const stepSql: (step: Step) => string;
+export const readList: (root: string) => object;

@@ -10,7 +10,7 @@ import { Problem } from "./problem.ts";
  * made in the user's Cloudflare account; `schedules` is what it does by itself; `services` are other companies', where the user has an account of their own.
  */
 
-// Also keeps `${…}` out of OpenTofu's files, where it would be run as an expression.
+// Also part of names at Cloudflare and in the Keeper.
 export const KEY = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 /** What the server knows a key by. */
 const KEY_NAME = /^[A-Z][A-Z0-9_]{2,59}$/;
@@ -53,6 +53,25 @@ const NeedsFile = Schema.fromJsonString(
     ),
   }),
 );
+
+// Prices checked 2026-12-30 on developers.cloudflare.com (durable objects, r2 and queues pricing).
+export const KINDS: Record<PartKind, { holdsData: boolean; what: string; cost: string }> = {
+  database: {
+    holdsData: true,
+    what: "A place in your Cloudflare account to keep your app’s information. Cloudflare can bring back how it was at any moment of the last 30 days.",
+    cost: "Free up to 5 GB and 100,000 saves a day, for all your apps together. On Cloudflare’s free plan it stops there instead of billing you. The paid plan has more room, from $5 a month.",
+  },
+  files: {
+    holdsData: true,
+    what: "A place in your Cloudflare account to keep photos and files.",
+    cost: "Free up to 10 GB, then about $0.02 a month for each extra GB. Cloudflare asks for a card first.",
+  },
+  queue: {
+    holdsData: false,
+    what: "A waiting line, so nothing gets lost when your app is busy.",
+    cost: "Free for about 3,000 messages a day. More needs Cloudflare’s paid plan, from $5 a month.",
+  },
+};
 
 export type Need = { kind: PartKind; key: string; label?: string | undefined };
 export const idOf = (kind: PartKind, key: string) => `${kind}.${key}`;

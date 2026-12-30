@@ -11,7 +11,6 @@ import { fileURLToPath } from "node:url";
 import { Effect, Stream } from "effect";
 import { fakeCloudflare } from "./cloudflare.fake.ts";
 import { cleanUp, freePort } from "./fake.ts";
-import { loadWorker } from "./workers.fake.ts";
 
 // A real app made from the starter, built by the real Vite, with its server on Cloudflare's real runtime. Only the account
 // is pretend. The first run downloads that runtime, about 60 MB.
@@ -44,6 +43,7 @@ const parts = await import("./parts.ts");
 const site = await import("./site.ts");
 const git = await import("./git.ts");
 const cloudflare = await import("./cloudflare.ts");
+const keeper = await import("./keeper.ts");
 const { openPreview, closePreview, previewState, restartPreview, tryNow } = await import("./preview.ts");
 const { listen } = await import("./hub.ts");
 const { killAll } = await import("./proc.ts");
@@ -149,16 +149,52 @@ test("apps", { concurrency: true }, (t) => Promise.all([
     assert.equal(a.script(), undefined);
     assert.equal(await run(parts.mayBeOnline(a.project)), false);
   }),
-  t.test("an app with a server: its parts, its databases, and what must not be lost", async () => {
-    const a = await app({ "server/index.ts": SERVER, [`${STEPS}/0001_orders.sql`]: FIRST });
-    await a.change("Needs", { "hewr.json": a.needs(NEEDS) });
-    assert.match((await run(parts.planSite(a.project, false))).problem!.text, /isn’t there yet: Shop orders, Msgs/);
-  
+  t.test("a new app with a server: one yes, and the Keeper holds what people save", async () => {
+    const services = { email: { site: "api.example.com", keys: { EMAIL_KEY: { label: "API key" } } } };
+    const files = (needs: object) => ({ "hewr.json": JSON.stringify({ needs, services }) });
+    const needs = { "shop-orders": { type: "database" }, msgs: { type: "queue" } };
+    const a = await app({ "server/index.ts": SERVER, [`${STEPS}/0001_orders.sql`]: FIRST, ...files(needs) });
+    const orders = async (item?: string) => {
+      const answer = await fetch(`${fake.url}/live/${a.script()!.id}/api/orders`, item ? { method: "POST", body: JSON.stringify({ item }) } : {});
+      return ((await answer.json()) as { item: string }[]).map((order) => order.item);
+    };
+    fake.blinks = 2; // A new link.
+    const { plan, site: online } = await a.publish();
+    assert.deepEqual(plan.changes.map((c) => c.title), ["Put your app online", "Add Shop orders", "Add Msgs"]);
+    assert.ok(plan.changes.every((c) => c.cost.startsWith("Free")));
+    assert.deepEqual([online?.state, online?.steady], ["current", true]);
+    assert.deepEqual((await run(parts.status(a.project))).parts.map((p) => p.state), ["working", "working"]);
+    // Which app it is comes from us, and the app has no way to another one.
+    const { bindings } = a.script()!.metadata;
+    assert.deepEqual(bindings.find((b: any) => b.name === "KEEPER").props, { app: a.project.id.replaceAll("-", "").slice(0, 12) });
+    assert.ok(!bindings.some((b: any) => b.type === "d1" || b.type === "durable_object_namespace"));
+    assert.deepEqual(await orders("cake"), ["cake"]);
+
+    // An update keeps what is saved, and a queue that is no longer used goes.
+    await a.change("Note", { [`${STEPS}/0002_note.sql`]: "ALTER TABLE orders ADD COLUMN note TEXT", "server/index.ts": SERVER.replace(/\n.*MSGS.*/, ""), ...files({ "shop-orders": needs["shop-orders"] }) });
+    const update = await a.publish();
+    assert.deepEqual(update.plan.changes.map((c) => c.title), ["Update your app online", "Get Shop orders ready", "Remove Msgs"]);
+    assert.deepEqual(await orders("bread"), ["cake", "bread"]);
+    assert.deepEqual((await run(parts.status(a.project))).parts.map((p) => p.id), ["database.shop-orders"]);
+
+    // Taken offline it is all kept, connected services too, and it is there when the app comes back.
+    assert.equal((await run(parts.connectService(a.project, "email", "online", { EMAIL_KEY: SECRET }))).problem, null);
+    await a.publish(true);
+    const kept = await run(parts.status(a.project));
+    assert.deepEqual([kept.site, kept.parts[0]!.state], [null, "resting"]);
+    assert.equal(await run(parts.mayBeOnline(a.project)), true);
+    assert.equal((await a.publish()).plan.changes.length, 1);
+    assert.deepEqual(await orders(), ["cake", "bread"]);
+    assert.equal((await run(parts.status(a.project))).services[0]!.online, "connected");
+    assert.equal(a.script()!.secrets.EMAIL_KEY, "hewr.EMAIL_KEY.key");
+  }),
+  t.test("an app from before the Keeper keeps its own database, and what must not be lost isn't", async () => {
+    const a = await app({ "server/index.ts": SERVER, [`${STEPS}/0001_orders.sql`]: FIRST, "hewr.json": JSON.stringify({ needs: { "shop-orders": { type: "database" }, msgs: { type: "queue" } } }) });
     const { db, queue } = a.addParts();
     const first = await a.publish();
     assert.deepEqual(first.plan.changes.map((c) => c.danger), [false, false]);
     const { metadata, code } = a.script()!;
-    assert.deepEqual(metadata.bindings.map((b: any) => [b.type, b.name]), [["d1", "SHOP_ORDERS"], ["queue", "MSGS"]]);
+    assert.deepEqual(metadata.bindings.map((b: any) => [b.type, b.name]), [["json", "HEWR"], ["d1", "SHOP_ORDERS"], ["queue", "MSGS"]]);
     assert.deepEqual(metadata.assets.config.run_worker_first, ["/api/*"]);
     assert.match(code!, /it broke/);
     assert.equal(fake.consumers.get(queue)!.length, 1);
@@ -191,12 +227,13 @@ test("apps", { concurrency: true }, (t) => Promise.all([
     await a.change("Rewrite", { [`${STEPS}/0001_orders.sql`]: `${FIRST}!` });
     assert.match((await run(parts.planSite(a.project, false))).problem!.text, /rewritten after it went online/);
   
-    // What the version online still uses is not removed, and stops getting messages once it no longer does.
+    // What the version online still uses stays until another one has taken its place.
     await a.change("Simpler", { [`${STEPS}/0001_orders.sql`]: FIRST, "hewr.json": a.needs({ "shop-orders": "database" }), "server/index.ts": SERVER.replace(/\n.*MSGS.*/, "") });
     assert.equal((await run(parts.status(a.project))).parts.find((p) => p.id === "queue.msgs")?.state, "online");
     await a.publish();
-    assert.equal((await run(parts.status(a.project))).parts.find((p) => p.id === "queue.msgs")?.state, "leaving");
+    assert.equal((await run(parts.status(a.project))).parts.length, 1);
     assert.equal(fake.consumers.get(queue)!.length, 0);
+    assert.equal(db.prepare("SELECT count(*) n FROM orders").get()!.n, 1);
   }),
   t.test("a service's keys go to the app online, survive an update, and show up nowhere else", async () => {
     const services = { whatsapp: { for: "Says when a repair is ready." }, email: { site: "api.example.com", keys: { EMAIL_KEY: { label: "API key" } } } };
@@ -218,7 +255,9 @@ test("apps", { concurrency: true }, (t) => Promise.all([
 
     const view = await run(parts.connectService(a.project, "whatsapp", "online", { ...good, SOMETHING_ELSE: "x" }));
     assert.equal(view.problem, null);
-    assert.deepEqual(a.script()!.secrets, { WHATSAPP_PHONE_ID: "123456", WHATSAPP_TOKEN: SECRET });
+    assert.deepEqual(a.script()!.secrets, { WHATSAPP_PHONE_ID: "123456", WHATSAPP_TOKEN: "hewr.WHATSAPP_TOKEN.key" }); // The app never has the key itself.
+    assert.deepEqual(view.services[0]!.limit, { perDay: 100, today: 0 });
+    assert.equal((await run(parts.limitService(a.project, "whatsapp", 30))).services[0]!.limit!.perDay, 30);
     assert.ok(!JSON.stringify(view).includes(SECRET));
     const kept = join(data, "parts", id);
     for (const file of readdirSync(kept, { withFileTypes: true })) if (file.isFile()) assert.ok(!readFileSync(join(kept, file.name), "utf8").includes(SECRET), file.name);
@@ -226,7 +265,7 @@ test("apps", { concurrency: true }, (t) => Promise.all([
     await a.change("Something new", { "public/robots.txt": "User-agent: *" });
     await a.publish();
     assert.deepEqual((await states()).map((s) => s[2]), ["connected", "needed"]);
-    assert.match((await a.plan(true)).changes[0]!.effect, /connected again/);
+    assert.doesNotMatch((await a.plan(true)).changes[0]!.effect, /connected again/);
     await run(parts.disconnectService(a.project, "whatsapp", "online"));
     assert.deepEqual(a.script()!.secrets, {});
 
@@ -241,7 +280,7 @@ test("apps", { concurrency: true }, (t) => Promise.all([
     assert.equal((await pay("test", "preview")).services[0]!.preview, true);
     assert.match((await pay("test", "online")).services[0]!.whose, /nobody really pays/);
     assert.equal((await pay("live", "online")).services[0]!.whose, "real payments");
-    assert.equal(a.script()!.secrets.RAZORPAY_KEY_SECRET, SECRET);
+    assert.deepEqual(a.script()!.secrets, { RAZORPAY_KEY_ID: "rzp_live_madeup12", RAZORPAY_KEY_SECRET: "hewr.RAZORPAY_KEY_SECRET.key" });
     for (const file of readdirSync(kept, { withFileTypes: true })) if (file.isFile()) assert.ok(!readFileSync(join(kept, file.name), "utf8").includes(SECRET), file.name);
 
     // A list that can't be right is refused, never taken to mean "nothing".
@@ -320,7 +359,7 @@ test("apps", { concurrency: true }, (t) => Promise.all([
     const code = `export default {
       fetch: () => new Response("hi"),
       async scheduled({ cron }, env) {
-        if (cron === "bills") throw new Error("no " + env.EMAIL_KEY);
+        if (cron === "bills") throw new Error("no " + (env.EMAIL_KEY ?? "key"));
         await env.SHOP_ORDERS.prepare("INSERT INTO orders (item) VALUES (?)").bind(cron).run();
         return "1 sent";
       },
@@ -328,7 +367,6 @@ test("apps", { concurrency: true }, (t) => Promise.all([
     const list = (schedules: object) => JSON.stringify({ needs: { "shop-orders": { type: "database" } }, schedules, services: { email: { keys: { EMAIL_KEY: { label: "Key" } } } } });
     const both = { reminders: { at: "18:00", zone: "Asia/Kolkata" }, bills: { label: "Monthly bills", at: "09:15", date: 1, zone: "America/New_York" } };
     const a = await app({ "server/index.ts": code, [`${STEPS}/0001_orders.sql`]: FIRST, "hewr.json": list(both) });
-    const { db } = a.addParts();
     const seen = async () => (await run(parts.status(a.project))).schedules.map((s) => [s.key, s.online, s.last?.state ?? null]);
     assert.deepEqual(await seen(), [["reminders", "offline", null], ["bills", "offline", null]]);
 
@@ -346,23 +384,17 @@ test("apps", { concurrency: true }, (t) => Promise.all([
     assert.deepEqual(a.script()!.timers, ["*/15 * * * *"]);
     assert.deepEqual(await seen(), [["reminders", "on", null], ["bills", "on", null]]);
 
-    // The very code that went online, woken at different moments, with the pretend account's database behind it.
-    const worker = (await loadWorker({ "server.js": a.script()!.code! }, "server.js", {})).default;
-    const prepare = (sql: string, values: any[] = []): any => ({
-      bind: (...next: any[]) => prepare(sql, next),
-      run: async () => db.prepare(sql).run(...values),
-      all: async () => ({ results: db.prepare(sql).all(...values) }),
-    });
-    const wake = (time: string) => worker.scheduled({ cron: "*/15 * * * *", scheduledTime: Date.parse(time) }, { SHOP_ORDERS: { prepare }, EMAIL_KEY: SECRET }, {});
-    const made = () => db.prepare("SELECT count(*) n FROM orders").get()!.n;
+    // The very code that went online, woken at different moments.
+    const wake = (time: string) => a.script()!.wake!(Date.parse(time));
+    const made = async () => (await run(keeper.talk<any>(cloudflare.connection()!, a.project.id.replaceAll("-", "").slice(0, 12), "shop-orders", "page", "orders"))).rows.length;
     await wake("2026-12-29T18:00:00Z"); // Six in the evening, but in London.
-    assert.equal(made(), 0);
+    assert.equal(await made(), 0);
     await wake("2026-12-29T12:30:00Z");
     await wake("2026-12-29T12:30:00Z"); // Cloudflare does this now and then.
-    assert.equal(made(), 1);
+    assert.equal(await made(), 1);
     await wake("2027-07-01T13:15:00Z"); // Summer time in New York.
     const { schedules } = await run(parts.status(a.project));
-    assert.deepEqual(schedules.map((s) => [s.last?.state, s.last?.said]), [["done", "1 sent"], ["failed", "no •••"]]);
+    assert.deepEqual(schedules.map((s) => [s.last?.state, s.last?.said]), [["done", "1 sent"], ["failed", "no key"]]);
     await wake("2027-01-01T13:15:00Z"); // An hour early in winter.
     assert.equal((await run(parts.status(a.project))).schedules[1]!.last?.at, Date.parse("2027-07-01T13:15:00Z"));
 

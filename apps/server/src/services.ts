@@ -2,9 +2,11 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Service } from "@hewr/contracts";
 import { Effect } from "effect";
-import { KNOWN } from "../runtime/known.mjs";
+import { KNOWN, servicesOf } from "../runtime/known.mjs";
+import { standIn } from "../runtime/standin.mjs";
 import * as cloudflare from "./cloudflare.ts";
 import { dataDir } from "./env.ts";
+import * as keeper from "./keeper.ts";
 import { readServices, type Wanted } from "./needs.ts";
 import { Problem } from "./problem.ts";
 
@@ -107,7 +109,7 @@ const GUIDES: { [key: string]: Guide } = {
   },
 };
 
-const describe = (key: string, wanted: Wanted): Omit<Service, "online" | "preview" | "whose"> => {
+const describe = (key: string, wanted: Wanted): Omit<Service, "online" | "preview" | "whose" | "limit"> => {
   const guide = Object.hasOwn(GUIDES, key) ? GUIDES[key] : undefined;
   const about = wanted.for ?? "";
   if (guide) return { key, about, known: true, label: guide.label, cost: guide.cost, prices: guide.prices, before: guide.before, steps: guide.steps, keys: guide.keys };
@@ -157,7 +159,7 @@ function savePreview(id: string, values: Values) {
 }
 export const forgetPreview = (id: string) => rmSync(previewKeys(id), { force: true });
 
-/** Whose account each service online is, to show next to it. Never a key. */
+/** Whose account each service online is, for those connected before there was a Keeper. Never a key. */
 const whoseFile = (id: string) => join(dataDir, "parts", id, "services.json");
 function readWhose(id: string): Values {
   try {
@@ -171,19 +173,22 @@ function readWhose(id: string): Values {
 
 type Target = { id: string; path: string };
 /** The app online: null when it isn't, undefined when that couldn't be checked. */
-type Online = { script: string } | null | undefined;
+type Online = { script: string; kept: boolean } | null | undefined;
 
-export const view = Effect.fnUntraced(function* (project: Target, connection: cloudflare.Connection | null, online: Online) {
+export const view = Effect.fnUntraced(function* (project: Target, connection: cloudflare.Connection | null, online: Online, kept: keeper.Overview = keeper.NOTHING) {
   const wanted = yield* readServices(project.path);
   if (!wanted.size) return [];
+  /** Also those connected before there was a Keeper, which are in the app itself. */
   const there = connection && online ? new Set(yield* cloudflare.secrets(connection, online.script)) : null;
   const here = readPreview(project.id);
   const whose = readWhose(project.id);
   return [...wanted].map(([key, one]): Service => {
     const service = describe(key, one);
+    const held = kept.services.find((other) => other.key === key);
     return {
       ...service,
-      whose: whose[key] ?? "",
+      whose: held?.whose ?? whose[key] ?? "",
+      limit: held ? { perDay: held.perDay, today: held.today } : null,
       online: online === null ? "offline" : !there ? "unknown" : service.keys.every(({ name }) => there.has(name)) ? "connected" : "needed",
       preview: service.keys.every(({ name }) => Object.hasOwn(here, name)),
     };
@@ -193,7 +198,8 @@ export const view = Effect.fnUntraced(function* (project: Target, connection: cl
 const find = Effect.fnUntraced(function* (project: Target, key: string) {
   const wanted = (yield* readServices(project.path)).get(key);
   if (!wanted) return yield* new Problem("Your app no longer uses this.");
-  return { ...describe(key, wanted), host: Object.hasOwn(KNOWN, key) ? KNOWN[key]!.host : wanted.site };
+  const [known] = servicesOf({ services: { [key]: wanted } });
+  return { ...describe(key, wanted), known: known! };
 });
 
 /** Nothing that was typed in may show up in an error, whoever wrote it. */
@@ -202,12 +208,12 @@ const hush = (values: Values) => (problem: Problem) => {
   return new Problem(clean(problem.message), clean(problem.detail));
 };
 
-export type Place = { where: "preview" } | { where: "online"; connection: cloudflare.Connection; script: string };
+export type Place = { where: "preview" } | { where: "online"; connection: cloudflare.Connection; online: { script: string; kept: boolean }; app: string };
 
 /** Gives back what to note in the history. */
 export const connect = Effect.fnUntraced(function* (project: Target, key: string, sent: Values, place: Place) {
-  const { label, keys, host } = yield* find(project, key);
-  if (!host) return yield* new Problem(`Your app doesn’t say yet where the keys of ${label} may go, so Hewr won’t give them to it. Ask in the chat to have that added, then try again.`, `services.${key}: no "site" in hewr.json`);
+  const { label, keys, known } = yield* find(project, key);
+  if (!known.host) return yield* new Problem(`Your app doesn’t say yet where the keys of ${label} may go, so Hewr won’t give them to it. Ask in the chat to have that added, then try again.`, `services.${key}: no "site" in hewr.json`);
   const values = Object.fromEntries(keys.map(({ name }) => [name, sent[name]?.trim() ?? ""]));
   const empty = keys.find(({ name }) => !values[name]);
   if (empty) return yield* new Problem(`${empty.label} is empty.`);
@@ -216,8 +222,14 @@ export const connect = Effect.fnUntraced(function* (project: Target, key: string
     const whose = guide ? yield* guide.check(values, place.where) : "";
     if (place.where === "preview") savePreview(project.id, { ...readPreview(project.id), ...values });
     else {
-      for (const [name, text] of Object.entries(values)) yield* cloudflare.putSecret(place.connection, place.script, name, text);
-      writeFileSync(whoseFile(project.id), JSON.stringify({ ...readWhose(project.id), [key]: whose }));
+      const { connection, online, app } = place;
+      if (!online.kept) return yield* new Problem("Update your app online first, then connect this.");
+      const { services } = yield* keeper.talk<keeper.Overview>(connection, app, null, "overview");
+      const only = (names: string[]) => Object.fromEntries(names.map((name) => [name, values[name]!]));
+      const perDay = services.find((one) => one.key === key)?.perDay ?? known.perDay;
+      yield* keeper.talk(connection, app, null, "give", key, { host: known.host, names: known.secret, values: only(known.secret), open: only(known.open), whose, perDay });
+      // The app itself gets stand-ins. That they are there tells it that this is connected.
+      for (const name of known.keys) yield* cloudflare.putSecret(connection, online.script, name, known.open.includes(name) ? values[name]! : standIn(name));
     }
     return `Connected ${label}${whose && ` (${whose})`}${place.where === "preview" ? " in the preview" : ""}`;
   }).pipe(Effect.mapError(hush(values)));
@@ -227,6 +239,16 @@ export const disconnect = Effect.fnUntraced(function* (project: Target, key: str
   const { label, keys } = yield* find(project, key);
   const names = new Set(keys.map(({ name }) => name));
   if (place.where === "preview") savePreview(project.id, Object.fromEntries(Object.entries(readPreview(project.id)).filter(([name]) => !names.has(name))));
-  else for (const name of yield* cloudflare.secrets(place.connection, place.script)) if (names.has(name)) yield* cloudflare.deleteSecret(place.connection, place.script, name);
+  else {
+    const { connection, online, app } = place;
+    if (online.kept) yield* keeper.talk(connection, app, null, "take", key);
+    for (const name of yield* cloudflare.secrets(connection, online.script)) if (names.has(name)) yield* cloudflare.deleteSecret(connection, online.script, name);
+  }
   return `Disconnected ${label}${place.where === "preview" ? " in the preview" : ""}`;
+});
+
+export const limit = Effect.fnUntraced(function* (project: Target, key: string, perDay: number, place: Place) {
+  const { label } = yield* find(project, key);
+  if (place.where === "online" && place.online.kept) yield* keeper.talk(place.connection, place.app, null, "limit", key, perDay);
+  return `${label} may now send at most ${perDay} a day`;
 });

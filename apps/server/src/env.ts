@@ -61,7 +61,7 @@ const searchPath = [
 /**
  * Environment for everything we spawn. Inherited Anthropic and OpenAI variables are dropped on purpose: a stray
  * ANTHROPIC_API_KEY in someone's shell would silently bill their API account instead of using their plan. Cloud keys
- * and OpenTofu settings go too: only tofu.ts hands those out.
+ * go too.
  */
 export function childEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};

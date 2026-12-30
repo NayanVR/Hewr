@@ -3,13 +3,16 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { extname, join, relative, sep } from "node:path";
 import type { PartChange, Schedule, SiteView } from "@hewr/contracts";
 import { Effect } from "effect";
-import { bindingOf, compareSteps, readSteps, RUNS, RUNTIME, type Step, STEPS_DONE, STEPS_TABLE, stepSql, TIMER } from "../runtime/server.mjs";
+import { servicesOf } from "../runtime/known.mjs";
+import { bindingOf, compareSteps, readList, readSteps, RUNS, RUNTIME, type Step, STEPS_DONE, STEPS_TABLE, stepSql, TIMER } from "../runtime/server.mjs";
+import { standIn } from "../runtime/standin.mjs";
 import * as cloudflare from "./cloudflare.ts";
 import { appLock } from "./copies.ts";
 import type { ProjectRow } from "./db.ts";
 import { dataDir, nodeEnv, projectsDir, serverRoot } from "./env.ts";
 import * as git from "./git.ts";
-import { keyOf, kindOf, nameOf, readNeeds, readSchedules } from "./needs.ts";
+import * as keeper from "./keeper.ts";
+import { keyOf, KINDS, kindOf, nameOf, readNeeds, readSchedules } from "./needs.ts";
 import { installPackages } from "./preview.ts";
 import { Problem } from "./problem.ts";
 import { exec } from "./proc.ts";
@@ -23,12 +26,20 @@ import { exec } from "./proc.ts";
 export type Target = Pick<ProjectRow, "id" | "path"> & { name?: string };
 type Connection = cloudflare.Connection;
 
+/** The name the Keeper knows an app by. Also part of everything it has at Cloudflare. */
+export const nameFor = (project: Target) => project.id.replaceAll("-", "").slice(0, 12);
+/**
+ * Everything an app has in the account, by the part's id. A database is in the Keeper, unless the app went online before there was one:
+ * then it has a D1 database of its own, which keeps working.
+ */
+export type Cloud = Map<string, string>;
+export const IN_KEEPER = "keeper";
+
 const folder = (project: Target) => join(dataDir, "parts", project.id);
-const short = (project: Target) => project.id.replaceAll("-", "").slice(0, 12);
-const tagOf = (project: Target) => `hewr-${short(project)}`;
+const tagOf = (project: Target) => `hewr-${nameFor(project)}`;
 
 /** What we last put online. Only needed for the address, and while Cloudflare can't be asked. */
-type Record = { account: string; url: string | null; sha: string | null; at: number };
+type Record = { account: string; url: string | null; sha: string | null; at: number; /** Whether the link was seen working. */ steady?: boolean; /** Taken offline on purpose. What it has saved is still in that account. */ offline?: boolean };
 const recordFile = (project: Target) => join(folder(project), "site.json");
 export function recorded(project: Target): Record | null {
   try {
@@ -42,24 +53,25 @@ function note(project: Target, record: Record) {
   writeFileSync(recordFile(project), JSON.stringify(record));
 }
 
-/** `uses`: the parts it can reach, which must therefore not be removed. `does`: what it does by itself. */
-export type Online = { script: string; sha: string | null; uses: Set<string>; does: Set<string> };
-export const find = Effect.fnUntraced(function* (project: Target, connection: Connection) {
+/** `uses`: the parts it can reach, which must therefore not be removed. `does`: what it does by itself. `kept`: whether the Keeper is behind it. */
+export type Online = { script: string; sha: string | null; uses: Set<string>; does: Set<string>; kept: boolean };
+export function find(project: Target, all: cloudflare.Script[]): Online | null {
   const tag = tagOf(project);
-  const script = (yield* cloudflare.scripts(connection)).find(({ tags }) => tags.includes(tag));
+  const script = all.find(({ tags }) => tags.includes(tag));
   if (!script) return null;
   const tagged = (start: string) => script.tags.find((t) => t.startsWith(start))?.slice(start.length) ?? "";
   const many = (start: string) => new Set(tagged(start).split("+").filter(Boolean));
-  return { script: script.id, sha: tagged("version-") || null, uses: many("uses-"), does: many("does-") } satisfies Online;
-});
+  return { script: script.id, sha: tagged("version-") || null, uses: many("uses-"), does: many("does-"), kept: script.tags.includes(KEPT) };
+}
+const KEPT = "with-keeper";
 
 /** `online` is undefined when Cloudflare couldn't be asked. */
 export const view = Effect.fnUntraced(function* (project: Target, online: Online | null | undefined) {
   const record = recorded(project);
   if (!record && !online) return null;
-  const { url = null, at = null } = record ?? {};
-  const site = (state: SiteView["state"]): SiteView => ({ url, at, state });
-  if (online === undefined) return site("unknown");
+  const { url = null, at = null, steady = true } = record ?? {};
+  const site = (state: SiteView["state"]): SiteView => ({ url, at, state, steady });
+  if (online === undefined) return record?.offline ? null : site("unknown");
   if (!online) return record?.sha ? site("missing") : null; // Without a version it never got there.
   // The note is written last, so if it disagrees, publishing was cut off partway. Publishing again puts that right.
   const now = yield* git.head(project.path).pipe(Effect.orElseSucceed(() => null));
@@ -69,12 +81,14 @@ export const view = Effect.fnUntraced(function* (project: Target, online: Online
 /** An app has a quarter of an hour. */
 const LONGEST = 20 * 60_000;
 /** What the app does by itself, and how that went last time. `cloud`: where its databases are. */
-export const schedules = Effect.fnUntraced(function* (project: Target, connection: Connection | null, online: Online | null | undefined, cloud: Map<string, string> | null) {
+export const schedules = Effect.fnUntraced(function* (project: Target, connection: Connection | null, online: Online | null | undefined, cloud: Cloud | null) {
   const { all, database } = yield* readSchedules(project.path);
   if (!all.length) return [];
   const place = online?.does.size ? cloud?.get(database) : undefined;
   const runs: any[] | null = !connection || !place
     ? []
+    : place === IN_KEEPER
+    ? yield* keeper.talk<keeper.State>(connection, nameFor(project), keyOf(database), "state").pipe(Effect.map(({ runs }) => runs), Effect.orElseSucceed(() => null))
     : yield* cloudflare.query(connection, place, RUNS).pipe(Effect.catch((problem) => Effect.succeed(/no such table/i.test(problem.detail) ? [] : null)));
   // Cut off before its timer was set: it is there, but nothing wakes it.
   const awake = online && (recorded(project)?.sha ?? (recorded(project) ? null : online.sha)) === online.sha;
@@ -97,8 +111,12 @@ export type Ready = {
   uses: string[];
   /** What it does by itself. */
   does: string[];
-  /** Per database, what still has to be done to it. */
-  steps: { id: string; cloudId: string; pending: Step[] }[];
+  /** What it uses that isn't there yet. */
+  add: string[];
+  /** Per database, what still has to be done to it. `cloudId` is null for one that is in the Keeper, or will be. */
+  steps: { id: string; cloudId: string | null; pending: Step[] }[];
+  /** Whether its server needs the Keeper. */
+  kept: boolean;
 };
 const output = (project: Target) => join(folder(project), "build");
 
@@ -108,7 +126,7 @@ const ASIDE = /'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\/\*[\s\S]*?\*\/|\bon\s+(?
 export const isRisky = ({ sql }: Step) => RISKY.test(sql.replace(ASIDE, " "));
 
 /** Build the app as it is now, away from everything else, and see what its databases still need. Changes nothing online. */
-export const prepare = Effect.fnUntraced(function* (project: Target, connection: Connection, cloud: Map<string, string>, online: Online | null) {
+export const prepare = Effect.fnUntraced(function* (project: Target, connection: Connection, cloud: Cloud, online: Online | null) {
   const cwd = join(projectsDir, ".chats", `online-${project.id}`);
   const clear = Effect.suspend(() => {
     const gone = Effect.sync(() => rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }));
@@ -123,18 +141,32 @@ export const prepare = Effect.fnUntraced(function* (project: Target, connection:
     yield* Effect.andThen(git.save(project.path, git.OUTSIDE), git.addCopy(project.path, cwd)).pipe(appLock(project.id).withPermit);
     const sha = yield* git.head(cwd);
     const needs = yield* readNeeds(cwd);
-    const waiting = [...needs.keys()].filter((id) => !cloud.has(id));
-    if (waiting.length) return yield* new Problem(`Your app uses something that isn’t there yet: ${waiting.map((id) => nameOf(id, needs)).join(", ")}. Add it first, below.`);
-
     const steps: Ready["steps"] = [];
     const changes: PartChange[] = [];
+    const add = [...needs.keys()].filter((id) => !cloud.has(id));
+    for (const id of add) {
+      const again = online?.uses.has(id) && KINDS[kindOf(id)].holdsData;
+      const name = nameOf(id, needs);
+      changes.push({
+        id,
+        title: again ? `Add ${name} again, empty` : `Add ${name}`,
+        effect: again ? "The old one was deleted outside Hewr, along with everything in it. This adds a new one with nothing in it." : KINDS[kindOf(id)].what,
+        cost: KINDS[kindOf(id)].cost,
+        danger: false,
+      });
+    }
     for (const id of needs.keys()) {
       if (kindOf(id) !== "database") continue;
-      const cloudId = cloud.get(id)!;
+      const place = cloud.get(id) ?? IN_KEEPER;
+      const cloudId = place === IN_KEEPER ? null : place;
       const all = yield* Effect.try({ try: () => readSteps(cwd, keyOf(id)), catch: (error) => new Problem(UNREADY, String(error)) });
-      const done = yield* cloudflare
-        .query(connection, cloudId, STEPS_DONE)
-        .pipe(Effect.catch((problem) => (/no such table/i.test(problem.detail) ? Effect.succeed([]) : Effect.fail(problem))));
+      const done = !cloud.has(id)
+        ? []
+        : cloudId === null
+          ? (yield* keeper.talk<keeper.State>(connection, nameFor(project), keyOf(id), "state")).steps
+          : yield* cloudflare
+              .query(connection, cloudId, STEPS_DONE)
+              .pipe(Effect.catch((problem) => (/no such table/i.test(problem.detail) ? Effect.succeed([]) : Effect.fail(problem))));
       const { pending, rewritten } = compareSteps(all, done);
       const name = nameOf(id, needs);
       if (rewritten) {
@@ -152,7 +184,7 @@ export const prepare = Effect.fnUntraced(function* (project: Target, connection:
         );
       }
       steps.push({ id, cloudId, pending });
-      changes.push({ id: `steps.${id}`, title: `Get ${name} ready`, effect: "Makes room for what your app saves. Everything already in it stays.", cost: "No change in cost.", danger: false });
+      if (cloud.has(id)) changes.push({ id: `steps.${id}`, title: `Get ${name} ready`, effect: "Makes room for what your app saves. Everything already in it stays.", cost: "No change in cost.", danger: false });
     }
 
     // Last, because it takes the longest.
@@ -161,7 +193,13 @@ export const prepare = Effect.fnUntraced(function* (project: Target, connection:
     if (code !== 0) return yield* new Problem(UNREADY, log.trim().slice(-4_000));
     const hasServer = existsSync(join(out, "server.js"));
     const timed = hasServer ? (yield* readSchedules(cwd)).all : [];
-    const ready: Ready = { sha, uses: hasServer ? [...needs.keys()] : [], does: timed.map(({ key }) => key), steps };
+    const list = readList(cwd) as { services?: object };
+    const kept = hasServer && (servicesOf(list).length > 0 || [...needs.keys()].some((id) => kindOf(id) === "database" && (cloud.get(id) ?? IN_KEEPER) === IN_KEEPER));
+    const ready: Ready = { sha, uses: hasServer ? [...needs.keys()] : [], does: timed.map(({ key }) => key), add, steps, kept };
+    for (const id of cloud.keys()) {
+      if (needs.has(id) || KINDS[kindOf(id)].holdsData) continue;
+      changes.push({ id, title: `Remove ${nameOf(id, needs)}`, effect: "Your app no longer uses it. Messages still waiting in it are lost.", cost: "Nothing more to pay for it.", danger: false });
+    }
     const begins = timed.filter(({ key }) => !online?.does.has(key));
     if (begins.length) {
       changes.push({
@@ -234,28 +272,43 @@ const slug = (name: string) => name.toLowerCase().normalize("NFKD").replace(/[^a
  * never runs on the old tables. The steps only add, so until then the old version keeps working on the new ones. Each step is safe
  * to repeat: cut off anywhere, doing it again finishes the job.
  */
-export const release = Effect.fnUntraced(function* (project: Target, connection: Connection, ready: Ready, cloud: Map<string, string>) {
+export const release = Effect.fnUntraced(function* (project: Target, connection: Connection, ready: Ready, before: Cloud) {
+  const cloud = new Map(before);
   const all = yield* cloudflare.scripts(connection);
   const tag = tagOf(project);
   // Never the name of something else in the account: that would replace it.
   const taken = new Set(all.map(({ id }) => id));
-  const pretty = `${slug(project.name ?? "app")}-${short(project).slice(0, 4)}`;
+  const pretty = `${slug(project.name ?? "app")}-${nameFor(project).slice(0, 4)}`;
   const mine = all.find(({ tags }) => tags.includes(tag));
   const script = mine?.id ?? (taken.has(pretty) ? tag : pretty);
   if (script === tag && taken.has(tag) && !all.some(({ tags }) => tags.includes(tag))) return yield* new Problem("Something else in your Cloudflare account already has this app’s name.", tag);
 
   // Before anything is there, so that an app cut off halfway is not taken for one that never went online.
   if (!recorded(project)) note(project, { account: connection.account, url: null, sha: null, at: Date.now() });
+  for (const id of ready.add) {
+    const kind = kindOf(id);
+    if (kind !== "database") cloud.set(id, yield* cloudflare.make(connection, kind, `${tag}-${keyOf(id)}`));
+  }
+  const app = nameFor(project);
+  if (ready.kept) yield* keeper.ensure(connection);
+  const { services } = ready.kept ? yield* keeper.talk<keeper.Overview>(connection, app, null, "overview") : keeper.NOTHING;
   const jwt = yield* cloudflare.sendFiles(connection, script, yield* filesIn(join(output(project), "site")));
+  const unready = (step: string) => ({ detail }: Problem) => new Problem("Your app’s information couldn’t be made ready, so your app online stays as it was. Ask in the chat to have it fixed.", `${step}: ${detail}`);
+  for (const id of ready.uses) if (kindOf(id) === "database" && !cloud.has(id)) yield* keeper.talk(connection, app, null, "has", keyOf(id));
   for (const { id, cloudId, pending } of ready.steps) {
+    if (cloudId === null) {
+      yield* keeper.talk(connection, app, keyOf(id), "apply", pending).pipe(Effect.mapError(unready(keyOf(id))));
+      continue;
+    }
     yield* cloudflare.query(connection, cloudId, STEPS_TABLE);
     for (const step of pending) {
       yield* cloudflare
         .query(connection, cloudId, stepSql(step))
-        .pipe(Effect.mapError(({ detail }) => new Problem("Your app’s information couldn’t be made ready, so your app online stays as it was. Ask in the chat to have it fixed.", `${keyOf(id)}/${step.name}: ${detail}`)));
+        .pipe(Effect.mapError(unready(`${keyOf(id)}/${step.name}`)));
     }
   }
 
+  const inKeeper = (id: string) => (cloud.get(id) ?? IN_KEEPER) === IN_KEEPER;
   const server = join(output(project), "server.js");
   const code = existsSync(server) ? readFileSync(server, "utf8") : null;
   const handlers = yield* cloudflare.putScript(
@@ -264,23 +317,32 @@ export const release = Effect.fnUntraced(function* (project: Target, connection:
     {
       compatibility_date: RUNTIME.date,
       compatibility_flags: RUNTIME.flags,
-      // ponytail: also those of a service the app has dropped since. They do no harm; list them on the page if people ask.
+      // Of a service that was connected before there was a Keeper. Newer ones are only stand-ins, below.
       keep_bindings: ["secret_text"],
       assets: { jwt, config: { not_found_handling: "single-page-application", ...(code === null ? {} : { run_worker_first: ["/api/*"] }) } },
-      bindings: ready.uses.map((id) => {
-        const name = bindingOf(keyOf(id));
-        const kind = kindOf(id);
-        if (kind === "database") return { type: "d1", name, id: cloud.get(id) };
-        return kind === "files" ? { type: "r2_bucket", name, bucket_name: cloud.get(id) } : { type: "queue", name, queue_name: `${tag}-${keyOf(id)}` };
-      }),
-      tags: [tag, `version-${ready.sha}`, `uses-${ready.uses.join("+")}`, ...(ready.does.length ? [`does-${ready.does.join("+")}`] : [])],
+      bindings: [
+        ...(code === null ? [] : [{ type: "json", name: "HEWR", json: { version: ready.sha, databases: Object.fromEntries(ready.uses.filter((id) => kindOf(id) === "database" && inKeeper(id)).map((id) => [bindingOf(keyOf(id)), keyOf(id)])) } }]),
+        // Which app it is goes along here, where the app's own code can't change it.
+        ...(ready.kept ? [{ type: "service", name: "KEEPER", service: keeper.NAME, entrypoint: "App", props: { app } }] : []),
+        ...services.flatMap(({ names, open }) => [...names.map((name) => [name, standIn(name)]), ...Object.entries(open)].map(([name, text]) => ({ type: "secret_text", name, text }))),
+        ...ready.uses.flatMap((id): object[] => {
+          const name = bindingOf(keyOf(id));
+          const kind = kindOf(id);
+          if (kind === "database") return inKeeper(id) ? [] : [{ type: "d1", name, id: cloud.get(id) }];
+          return kind === "files" ? [{ type: "r2_bucket", name, bucket_name: cloud.get(id) }] : [{ type: "queue", name, queue_name: `${tag}-${keyOf(id)}` }];
+        }),
+      ],
+      tags: [tag, ...(ready.kept ? [KEPT] : []), `version-${ready.sha}`, `uses-${ready.uses.join("+")}`, ...(ready.does.length ? [`does-${ready.does.join("+")}`] : [])],
     },
-    code,
+    code === null ? [] : [["server.js", code]],
   );
   for (const [id, queue] of cloud) {
-    if (kindOf(id) === "queue") yield* cloudflare.deliver(connection, queue, script, ready.uses.includes(id) && handlers.includes("queue"));
+    if (kindOf(id) !== "queue") continue;
+    const used = ready.uses.includes(id);
+    yield* cloudflare.deliver(connection, queue, script, used && handlers.includes("queue"));
+    if (!used) yield* cloudflare.unmake(connection, "queue", queue);
   }
-  const url = yield* cloudflare.makePublic(connection, script, `hewr-${crypto.randomUUID().slice(0, 8)}`);
+  const url = yield* cloudflare.makePublic(connection, script);
   const done = { account: connection.account, url, at: Date.now() };
   if (ready.does.length || mine?.tags.some((t) => t.startsWith("does-"))) {
     note(project, { ...done, sha: recorded(project)?.sha ?? null }); // Not finished until this has worked too, so the page keeps offering to update.
@@ -288,13 +350,35 @@ export const release = Effect.fnUntraced(function* (project: Target, connection:
       .setTimers(connection, script, ready.does.length ? [TIMER] : [])
       .pipe(Effect.mapError((problem) => (/cron|limit/i.test(problem.detail) ? new Problem(NO_ROOM, problem.detail) : problem)));
   }
-  note(project, { ...done, sha: ready.sha });
+  const steady = yield* settle(url, code === null ? null : ready.sha);
+  note(project, { ...done, sha: ready.sha, steady });
   rmSync(output(project), { recursive: true, force: true });
 });
 
+/** Cloudflare needs a moment before a new version is everywhere, and longer for a new link. Gives back whether it got there. */
+const settle = Effect.fnUntraced(function* (url: string, version: string | null) {
+  const link = cloudflare.reach(url);
+  let good = 0;
+  for (const until = Date.now() + 3 * 60_000; Date.now() < until; ) {
+    const right = yield* Effect.promise(async (signal) => {
+      try {
+        const answer = await fetch(version ? `${link}/api/_hewr` : link, { signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]), headers: { "cache-control": "no-cache" } });
+        const body = await answer.text();
+        return answer.ok && (!version || JSON.parse(body).version === version);
+      } catch {
+        return false;
+      }
+    });
+    good = right ? good + 1 : 0;
+    if (good === 5) return true;
+    yield* Effect.sleep(right ? cloudflare.PACE / 5 : cloudflare.PACE);
+  }
+  return false;
+});
+
 /** The link stops working. What the app has saved stays where it is. */
-export const takeDown = Effect.fnUntraced(function* (project: Target, connection: Connection, online: Online, cloud: Map<string, string>) {
+export const takeDown = Effect.fnUntraced(function* (project: Target, connection: Connection, online: Online, cloud: Cloud) {
   for (const [id, queue] of cloud) if (kindOf(id) === "queue") yield* cloudflare.deliver(connection, queue, online.script, false);
   yield* cloudflare.deleteScript(connection, online.script);
-  rmSync(recordFile(project), { force: true });
+  note(project, { account: connection.account, url: null, sha: null, at: Date.now(), offline: true });
 });

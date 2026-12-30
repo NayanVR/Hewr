@@ -137,6 +137,8 @@ export const handlers = Api.toLayer({
   "services.disconnect": ({ id, service, where }) =>
     load(id).pipe(Effect.flatMap((project) => finish(parts.disconnectService(project, service, where).pipe(Effect.tap(() => retry(project, where)))))),
 
+  "services.limit": ({ id, service, perDay }) => load(id).pipe(Effect.flatMap((project) => finish(parts.limitService(project, service, perDay)))),
+
   "schedules.try": ({ id, schedule }) => load(id).pipe(Effect.flatMap(() => tryNow(id, schedule))),
 
   "preview.restart": ({ id }) => load(id).pipe(Effect.flatMap((project) => finish(work.reshow(project)))),

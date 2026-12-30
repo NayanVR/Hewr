@@ -65,7 +65,8 @@ version 3. Import from `effect/Schema` by name in contracts: destructuring `Sche
 - **The AI asks, Hewr acts.** It can edit `hewr.json`, the list of what an app needs. Only `parts.ts` and `site.ts` turn
   that into changes, only after the user has read what they are and what they cost, and they apply exactly that plan.
 - **Data is never deleted by omission.** A database that drops off the list is kept until the user deletes it by name.
-  `checkPlan` stops any plan that says otherwise. OpenTofu's `prevent_destroy` is not enough: it goes with the entry.
+  `parts.plan` is the only way to delete one, takes names, and leaves out whatever the app online uses. The Keeper's Worker holds
+  the data of every app in the account: nothing in Hewr ever deletes it.
 - **No jargon on screen.** If a label needs a programmer to understand it, `translate.ts` is where to fix it.
 - **The renderer only displays.** Bounded pages of history, deltas batched every 40 ms, raw output only when opened.
 - **An app keeps its port.** Browser storage belongs to an address; a new port would look like lost data.
@@ -142,14 +143,13 @@ writes, changes or gets around the Keeper. Why it exists is in [docs/ARCHITECTUR
 ## What an app uses online
 
 ```
-hewr.json  →  parts.ts: compare with what exists  →  OpenTofu: plan  →  checkPlan  →  the user reads it  →  apply
+hewr.json  →  parts.ts: compare with what exists  →  the user reads what is new and what it costs  →  added when the app goes online
 ```
 
-`{ "needs": { "orders": { "type": "database", "label": "Orders" } } }`. Types are `database` (D1), `files` (R2) and
-`queue` (Queues), all in the user's own Cloudflare account. OpenTofu and its Cloudflare plugin are pinned by checksum and
-downloaded on first use to `~/.hewr/tools` (about 75 MB, 325 MB unpacked, shared by every app). `download.ts` shows how far it
-is, and carries on by itself when nothing arrives for 20 seconds. Each app's record is in
-`~/.hewr/parts/<id>`. Names are fixed per app, so after a crash or a lost record everything is found again by name.
+`{ "needs": { "orders": { "type": "database", "label": "Orders" } } }`. Types are `database` (in the Keeper), `files` (R2) and
+`queue` (Queues), all in the user's own Cloudflare account. Hewr keeps no record of its own: names are fixed per app, so what exists is
+looked up each time, and after a crash nothing is made twice. An app from before the Keeper keeps its D1 database: `everything` finds it
+by name, and `release` connects it as before.
 
 A part that the version online still uses is never removed: that version has to be replaced first.
 
@@ -159,7 +159,8 @@ WhatsApp, payments, email: `"services": { "whatsapp": { "for": "Tells customers 
 `needs`. Any service gets the same card on the Online page, so a new one needs no new screen (`services.ts`).
 
 - **The key's name is shared, never its value.** `hewr.json` has the names, and goes along with the code. The value goes from
-  the person into the Worker's own secrets at Cloudflare, which can replace it but not show it. Hewr keeps no copy.
+  the person to the Keeper, which locks it with a secret of its own Worker (`SEAL`) and never shows it. Hewr keeps no copy.
+- **A limit a day for each service**, 100 unless the person changes it on the card. Counted before sending, so no mistake in an app gets past it.
 - **The preview has keys of its own**, if the person wants: on this computer, in `~/.hewr/keys/<app>.json`. The Keeper then really sends,
   at most 20 a day. `local.mjs` takes them out of every error it reports, because those end up in the chat.
 - **`GUIDES` holds the services Hewr knows**: the steps, the cost with an example, what to know before deciding, and a check with the service itself before anything is saved.
@@ -167,8 +168,8 @@ WhatsApp, payments, email: `"services": { "whatsapp": { "for": "Tells customers 
 - **Razorpay uses payment links**, and the app asks Razorpay whether one was paid. No signatures, no messages from Razorpay to set up,
   nothing the browser could fake. Test keys are accepted online, and the card says that nobody really pays; real ones are
   refused in the preview.
-- Taking an app offline removes its Worker, and the keys with it. The plan says so.
-- Anyone who may publish can make the app give a key away. Remember that when teams come.
+- Taking an app offline removes its Worker. Its keys and its data stay in the Keeper for when it comes back.
+- The app itself can't give a key away. One marked `open` it can; remember that when teams come.
 
 ### Doing things by itself
 
@@ -201,6 +202,18 @@ The answers go back as an ordinary message, so they are also there when another 
 
 A service that was connected or disconnected since a chat's last message is told to the AI with the next one, without the account.
 
+### The Keeper online
+
+`keeper.ts` puts one Worker, `hewr-keeper`, in the account, the first time an app needs it. It has a Durable Object for each database
+(`<app>.<key>`) and one for each app (`<app>`: keys, limits, which databases there are). One for all apps, because a free account
+has room for 100 Workers. An app reaches only its own objects: its name comes with the binding (`props`), not from its code.
+
+- **Hewr gets in through a door**: the Worker's own address and a key in `~/.hewr/keeper.json`, a different one for each computer. When it is
+  lost, Hewr puts a new one in through the Cloudflare account.
+- Everything the Keeper can be asked may be asked twice, so an answer that got lost is simply asked for again.
+- All that an app asks a database during one visit goes through one session, which Cloudflare counts as one request.
+- In a new Cloudflare account the first address can take ten minutes to work. `ensure` waits for it.
+
 ### Connecting Cloudflare
 
 `signin.ts` opens Cloudflare's own page in the browser and waits on `localhost:8976` for the answer (authorization code with
@@ -211,13 +224,13 @@ Tokens run out, so everything takes its connection from `cloudflare.current`, wh
 
 ```
 site.plan  →  a clean copy of the app as it is now  →  check parts and databases  →  build  →  the user reads it
-→  approve  →  database steps  →  files and server, live in one go (`site.ts`)
+→  approve  →  add what is missing  →  files  →  database steps  →  the server, live in one go  →  wait until the link is steady (`site.ts`)
 ```
 
 An app is one Cloudflare Worker with a `workers.dev` address: the built website, plus `server/index.ts` if there is one,
 which answers `/api/*`. Exactly the build that was made for the plan goes online. The Worker's tags say which app it is,
-which version it runs and which parts it uses, so Hewr finds it again without its own notes. This part talks to Cloudflare's
-API directly, because an app changes often and OpenTofu would add seconds and a second record to every update.
+which version it runs and which parts it uses, so Hewr finds it again without its own notes. Hewr talks to Cloudflare's
+API directly. `/api/_hewr` is answered by `around.mjs` and says which version is running and whether it reaches its databases.
 
 - **The preview runs the same server** on Cloudflare's own runtime (`runtime/local.mjs`), downloaded on first use to
   `~/.hewr/tools` (about 60 MB, 200 MB unpacked) and pinned by `runtime/miniflare/pnpm-lock.yaml`. It takes about 100 MB of
@@ -233,12 +246,13 @@ API directly, because an app changes often and OpenTofu would add seconds and a 
 
 `server.test.ts` and `chats.test.ts` run whole sessions over RPC with the stand-in Claude, Codex and Vite from `fake.ts`. `codex.test.ts`
 runs the real Codex, if there is one, against the pretend OpenAI in `codex.fake.ts`. `parts.test.ts`
-runs the real OpenTofu against `cloudflare.fake.ts`, and `site.test.ts` the real Vite and Cloudflare's real runtime. To try the
+is about what may be deleted and about the Keeper, and `site.test.ts` runs the real Vite and, for the preview, Cloudflare's real runtime. Both
+go online to `cloudflare.fake.ts`, which runs the very code it is sent, the Keeper's too, in plain Node (`workers.fake.ts`). To try the
 screen without an account:
 
 ```bash
 node apps/server/src/cloudflare.fake.ts
-HEWR_CLOUDFLARE_URL=http://127.0.0.1:4799 pnpm dev:web    # signing in, or any 20-letter key, works; the links it gives lead nowhere
+HEWR_CLOUDFLARE_URL=http://127.0.0.1:4799 pnpm dev:web    # signing in, or any 20-letter key, works; an app answers at http://127.0.0.1:4799/live/<name>/
 ```
 
 ## Windows
@@ -270,8 +284,8 @@ A preview nobody is looking at stops after a minute, and at most two run at once
 
 ## Not built yet
 
-1. An app that saves things, and connecting with a key, on a real Cloudflare account: so far only signing in and putting a
-   simple app online have been done there. The first link took about 10 minutes to open, while Cloudflare made its certificate
+1. The finished Keeper online, and connecting with a key, on a real Cloudflare account: so far a first version of it and a
+   simple app have been there. The first link took about 10 minutes to open, while Cloudflare made its certificate
 2. An address of the user's own (a custom domain). WhatsApp and Razorpay with real accounts: so far only against stand-ins
 3. Pasting pictures into the chat
 4. Signing, notarising, auto-update, an app icon

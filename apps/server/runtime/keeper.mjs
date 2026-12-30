@@ -63,7 +63,9 @@ export class Keeper extends DurableObject {
   }
   apply(steps) {
     this.#exec(STEPS);
+    const done = new Set(this.state().steps.map(({ name }) => name)); // Asked again, because the answer got lost.
     for (const { name, sql, hash } of steps) {
+      if (done.has(name)) continue;
       try {
         // One piece, because a step may end in a comment and SQLite wants something after that.
         this.ctx.storage.transactionSync(() => this.#exec(`${sql}\n;INSERT INTO _hewr_steps (name, hash) VALUES (?, ?)`, [name, hash]).toArray());
@@ -136,9 +138,10 @@ export class Keeper extends DurableObject {
   /** What there is, without any key. */
   overview() {
     const since = Date.now() - DAY;
-    const services = Object.entries(this.#get("services", {})).map(([key, { keys, whose, perDay }]) => ({
+    const services = Object.entries(this.#get("services", {})).map(([key, { names, open, whose, perDay }]) => ({
       key,
-      names: Object.keys(keys ?? {}),
+      names,
+      open,
       whose,
       perDay,
       today: this.#has("sent") ? this.#exec("SELECT count(*) AS n FROM sent WHERE service = ? AND at > ?", [key, since]).one().n : 0,
@@ -155,9 +158,11 @@ export class Keeper extends DurableObject {
   remember(moment) {
     this.#set("moments", [...this.#get("moments", []).filter(({ at }) => at > Date.now() - 30 * DAY), moment].slice(-20));
   }
-  /** `names`: what it may stand in for. `values` are the keys themselves; without them nothing is ever sent.
-   * Not called `connect`: Cloudflare has a method of its own by that name. */
-  async give(service, { host, names, values = null, whose = "", perDay }) {
+  /**
+   * `names`: what it may stand in for. `values` are the keys themselves; without them nothing is ever sent. `open` are the ones
+   * the app gets as they are. Not called `connect`: Cloudflare has a method of its own by that name.
+   */
+  async give(service, { host, names, values = null, open = {}, whose = "", perDay }) {
     let keys = null;
     if (values) {
       const lock = await this.#lock();
@@ -167,7 +172,7 @@ export class Keeper extends DurableObject {
         keys[name] = [base64(iv), base64(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, lock, new TextEncoder().encode(value)))];
       }
     }
-    this.#set("services", { ...this.#get("services", {}), [service]: { host, names, keys, whose, perDay } });
+    this.#set("services", { ...this.#get("services", {}), [service]: { host, names, keys, open, whose, perDay } });
   }
   take(service) {
     const { [service]: _, ...others } = this.#get("services", {});

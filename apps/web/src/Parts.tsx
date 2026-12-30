@@ -11,18 +11,19 @@ import { ago } from "./Home.tsx";
 import { isRunning, useApp } from "./store.ts";
 
 const STATE: Record<Part["state"], string> = {
-  new: "Needed. Not added yet.",
+  new: "Added the next time you put your app online.",
   working: "In place",
-  unfinished: "Interrupted before it was finished",
-  missing: "Gone. It was deleted outside Hewr.",
+  resting: "Kept, with everything in it, for when your app is online again.",
+  missing: "Gone. It was deleted outside Hewr. The next update adds it again, empty.",
   unused: "Your app no longer uses it. Kept, with everything in it.",
   leaving: "No longer needed",
   online: "Only the version that’s online still uses it. You can remove it after you update that.",
   unknown: "Couldn’t be checked",
 };
-const PENDING = new Set<Part["state"]>(["new", "unfinished", "missing", "leaving"]);
+/** Nothing online uses these, so they can go. */
+const FREE = new Set<Part["state"]>(["unused", "leaving", "resting"]);
 export const needsAttention = (view: PartsView | null) =>
-  !!view && (view.problem !== null || view.parts.some((part) => PENDING.has(part.state)) || view.services.some((service) => service.online === "needed") || view.schedules.some(({ online, last }) => online === "on" && (last?.state === "failed" || last?.state === "cut")));
+  !!view && (view.problem !== null || view.parts.some((part) => part.state === "missing") || view.services.some((service) => service.online === "needed") || view.schedules.some(({ online, last }) => online === "on" && (last?.state === "failed" || last?.state === "cut")));
 
 /** Cloudflare's own page for making a key, already filled in with only what Hewr needs. */
 const KEY_PAGE = `https://dash.cloudflare.com/profile/api-tokens?${new URLSearchParams({
@@ -38,16 +39,11 @@ const KEY_PAGE = `https://dash.cloudflare.com/profile/api-tokens?${new URLSearch
   name: "Hewr",
 })}`;
 
-export const isPending = (view: PartsView) => view.parts.some((part) => PENDING.has(part.state));
-
 type About = PartsPlan["about"] | "services";
 /** Ask for something that takes a while, and show what comes back. `doing` says what is going on, and in which part of the page. */
 export function useWork() {
   const id = useApp((s) => s.current!);
-  const [asked, setDoing] = useState<{ about: About; label: string } | null>(null);
-  // Also there after leaving the page and coming back, while it is still going on.
-  const download = useApp((s) => s.open?.download);
-  const doing = download ? { about: "parts" as const, label: `Downloading what Hewr needs, just this once: ${download.done} of ${download.total} MB` } : asked;
+  const [doing, setDoing] = useState<{ about: About; label: string } | null>(null);
   const go = async (about: About, label: string, work: Promise<PartsView>) => {
     setDoing({ about, label });
     const next = await attempt(work);
@@ -68,7 +64,7 @@ export const Doing = ({ work, about }: { work: Work; about: About }) =>
 /** What will happen, what it costs, and the one button that makes it so. */
 export function Review({ view, plan, work }: { view: PartsView; plan: PartsPlan; work: Work }) {
   const danger = plan.changes.some((change) => change.danger);
-  const label = plan.about === "site" ? "This takes a moment…" : "Making the changes…";
+  const label = plan.about === "parts" ? "Making the changes…" : view.site?.url ? "Updating it, and waiting until everyone sees it…" : "Putting it online. The very first time, Cloudflare can need ten minutes to get ready. You can carry on meanwhile…";
   return (
     <section aria-label="What will change" className="space-y-4 rounded-xl border p-4">
       <ul className="space-y-3">
@@ -100,24 +96,6 @@ export function Review({ view, plan, work }: { view: PartsView; plan: PartsPlan;
   );
 }
 
-const review = (view: PartsView, { id, go }: Work, remove: string[] = []) =>
-  go(
-    "parts",
-    view.toolsReady ? "Working out what will change…" : "Getting ready…",
-    api("parts.plan", { id, remove }),
-  );
-
-/** Only there when something waits to be added or removed. */
-export function ReviewButton({ view, work }: { view: PartsView; work: Work }) {
-  const running = useApp(isRunning);
-  if (!view.account || !isPending(view) || work.doing) return null;
-  return (
-    <Button disabled={running} onClick={() => review(view, work)}>
-      See what will change
-    </Button>
-  );
-}
-
 /** `note` replaces what its state is normally called. */
 export const PartRow = ({ part, note }: { part: Part; note?: string | undefined }) => (
   <div className="flex min-w-0 flex-1 items-start gap-3">
@@ -143,8 +121,8 @@ export function Parts({ view, work }: { view: PartsView; work: Work }) {
           {view.parts.map((part) => (
             <li key={part.id} className="flex items-start gap-3 p-3.5">
               <PartRow part={part} />
-              {part.state === "unused" && !doing && (
-                <Button variant="ghost" size="sm" disabled={running} aria-label={`Delete ${part.name}`} onClick={() => review(view, work, [part.id])}>
+              {FREE.has(part.state) && !doing && (
+                <Button variant="ghost" size="sm" disabled={running} aria-label={`Delete ${part.name}`} onClick={() => work.go("parts", "Looking at what’s in it…", api("parts.plan", { id: work.id, remove: [part.id] }))}>
                   Delete…
                 </Button>
               )}
@@ -153,15 +131,14 @@ export function Parts({ view, work }: { view: PartsView; work: Work }) {
         </ul>
       )}
       <Doing work={work} about="parts" />
-      {!plan && <ReviewButton view={view} work={work} />}
     </div>
   );
 }
 
 function StateIcon({ state }: { state: Part["state"] }) {
   const shared = { size: 16, className: "mt-0.5 shrink-0", "aria-hidden": true };
-  if (state === "working") return <CircleCheck {...shared} className={`${shared.className} text-app`} />;
-  if (state === "missing" || state === "unfinished" || state === "unknown") return <CircleAlert {...shared} className={`${shared.className} text-destructive`} />;
+  if (state === "working" || state === "resting") return <CircleCheck {...shared} className={`${shared.className} text-app`} />;
+  if (state === "missing" || state === "unknown") return <CircleAlert {...shared} className={`${shared.className} text-destructive`} />;
   return <CircleDashed {...shared} className={`${shared.className} text-muted-foreground`} />;
 }
 

@@ -1,7 +1,7 @@
 import type { ChatItem, NeedChange, PartsView } from "@hewr/contracts";
 import { Globe, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Doing, isPending, PartRow, Review, ReviewButton, useWork, type Work } from "./Parts.tsx";
+import { PartRow, useWork, type Work } from "./Parts.tsx";
 import { ScheduleCard } from "./Schedules.tsx";
 import { ServiceCard } from "./Services.tsx";
 import { useApp } from "./store.ts";
@@ -12,9 +12,7 @@ export function Needs({ item, latest }: { item: Extract<ChatItem, { kind: "needs
   const work = useWork();
   if (!view) return null; // For a moment, while it is looked up.
   const { quiet, loud } = Object.groupBy(item.changes, ({ change }) => (change === "grown" || change === "dropped" ? "quiet" : "loud"));
-  const plan = latest && view.plan?.about === "parts" ? view.plan : null;
   const online = view.site !== null && view.site.state !== "missing";
-  const parts = loud?.some(({ id }) => !/^(service|schedule)\./.test(id)) ?? false;
 
   return (
     <div className="space-y-3 leading-relaxed">
@@ -38,10 +36,7 @@ export function Needs({ item, latest }: { item: Extract<ChatItem, { kind: "needs
               : `Your app no longer uses ${name}. It’s kept, with everything in it.`}
         </p>
       ))}
-      {plan && <Review view={view} plan={plan} work={work} />}
-      {latest && <Doing work={work} about="parts" />}
-      {latest && parts && online && !plan && <ReviewButton view={view} work={work} />}
-      {latest && loud && !(online && isPending(view)) && view.site?.state !== "current" && (
+      {latest && loud && view.site?.state !== "current" && (
         <Button variant="outline" onClick={() => useApp.setState({ page: "online" })}>
           <Globe />
           {online ? "Update it online…" : "Put it online…"}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -268,8 +268,12 @@ test("an app with something online is not removed", async () => {
   );
   const refused = await run(Effect.flip(window.api["projects.forget"]({ id })));
   assert.match(refused.message, /Cloudflare/);
-  assert.ok(projects.get(id));
   writeFileSync(join(folder, "terraform.tfstate"), JSON.stringify({ resources: [] }));
+  // Offline now, but what people saved in it is still there.
+  writeFileSync(join(folder, "site.json"), JSON.stringify({ account: "a", url: null, sha: null, at: 1, offline: true }));
+  assert.match((await run(Effect.flip(window.api["projects.forget"]({ id })))).message, /Cloudflare/);
+  assert.ok(projects.get(id));
+  rmSync(join(folder, "site.json"));
   await run(window.api["projects.forget"]({ id }));
   assert.equal(projects.get(id), undefined);
   await window.close();

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { DatabaseSync } from "node:sqlite";
+import { loadWorker, objects } from "./workers.fake.ts";
 
 /**
  * A pretend Cloudflare for tests, and for trying the parts screen by hand:
@@ -9,8 +10,18 @@ import { DatabaseSync } from "node:sqlite";
  * Looser than the real one on purpose: it allows two things with the same name, so making duplicates is caught.
  */
 export type FakeThing = Record<string, unknown> & { name: string };
-export type FakeScript = { id: string; tags: string[]; modified_on: string; metadata: any; code: string | null; files: Record<string, string>; public: boolean; secrets: Record<string, string>; timers: string[] };
+export type FakeScript = { id: string; tags: string[]; modified_on: string; metadata: any; code: string | null; worker: ((path: string, init?: RequestInit) => Promise<Response>) | null; wake?: (time: number) => Promise<void>; files: Record<string, string>; public: boolean; secrets: Record<string, string>; timers: string[] };
 export const ACCOUNT = "0123456789abcdef0123456789abcdef";
+
+/** As much of D1 as an app from before the Keeper needs. */
+const d1 = (db: DatabaseSync) => {
+  const prepare = (sql: string, values: any[] = []): any => ({
+    bind: (...next: any[]) => prepare(sql, next),
+    run: async () => ({ meta: { changes: Number(db.prepare(sql).run(...values).changes) } }),
+    all: async () => ({ results: db.prepare(sql).all(...values) }),
+  });
+  return { prepare };
+};
 
 export async function fakeCloudflare(port = 0) {
   const stamp = "2026-01-01T00:00:00Z";
@@ -18,6 +29,9 @@ export async function fakeCloudflare(port = 0) {
   const scripts = new Map<string, FakeScript>();
   const files = new Map<string, { type: string; content: Buffer }>();
   const databases = new Map<string, DatabaseSync>();
+  /** What the Keeper holds: the real code of it, on SQLite here. */
+  const kept = objects();
+  let keeper: any = null;
   const consumers = new Map<string, { consumer_id: string; type: string; script_name: string }[]>();
   const fake = {
     url: "",
@@ -26,6 +40,7 @@ export async function fakeCloudflare(port = 0) {
     scripts,
     files,
     consumers,
+    kept,
     subdomain: null as string | null,
     /** Free accounts have five for all apps together. */
     timersLeft: 5,
@@ -44,13 +59,42 @@ export async function fakeCloudflare(port = 0) {
     failWith: null as { status: number; code: number; message: string } | null,
     /** Answer requests to these paths with an error. */
     refuse: null as RegExp | null,
+    /** How often a link still says that nothing is there, as new ones do. */
+    blinks: 0,
     /** Names left out of lists although they exist, as if an answer came back incomplete. */
     hidden: new Set<string>(),
     close: () => {
+      kept.clean();
       server.closeAllConnections();
       server.close();
     },
   };
+  /** Starts the code that was sent, with what it asked to be given. Secrets are read when they are used, because they change in between. */
+  async function start(id: string, metadata: any, modules: Record<string, string>, secrets: Record<string, string>) {
+    const env: Record<string, unknown> = {};
+    const now = () => Object.assign(env, scripts.get(id)?.secrets ?? secrets);
+    now();
+    for (const binding of metadata.bindings ?? []) {
+      if (binding.type === "json") env[binding.name] = binding.json;
+      if (binding.type === "d1") env[binding.name] = d1(fake.database(binding.id));
+      if (binding.type === "queue") env[binding.name] = { send: async () => {} };
+      if (binding.type === "durable_object_namespace") env[binding.name] = kept;
+      if (binding.type === "service") env[binding.name] = new keeper[binding.entrypoint]({ props: binding.props }, keeper.env);
+    }
+    const module = await loadWorker(modules, metadata.main_module, env);
+    if (module.Keeper) {
+      keeper = { App: module.App, env };
+      kept.replace(module.Keeper, env);
+    }
+    return {
+      worker: async (path: string, init?: RequestInit) => {
+        now();
+        return module.default.fetch(new Request(`https://${id}.test${path}`, init), env, { waitUntil() {} }) as Promise<Response>;
+      },
+      /** As its timer does. */
+      wake: async (time: number) => module.default.scheduled({ cron: "*/15 * * * *", scheduledTime: time }, env, {}),
+    };
+  }
   const server = createServer(async (request, response) => {
     const answer = (status: number, body: object) => {
       response.writeHead(status, { "content-type": "application/json" });
@@ -82,6 +126,19 @@ export async function fakeCloudflare(port = 0) {
     if (url.pathname === "/oauth2/revoke") {
       Object.assign(fake.signedIn, { access: "", refresh: "" });
       return void response.writeHead(200).end();
+    }
+    const live = /^\/live\/([^/]+)(\/.*)?$/.exec(url.pathname + url.search);
+    if (live) {
+      const script = scripts.get(live[1]!);
+      const path = live[2] ?? "/";
+      if (!script?.public || fake.blinks-- > 0) return void response.writeHead(404).end("<h1>There is nothing here yet</h1>");
+      const page = files.get(script.files[path] ?? script.files["/index.html"] ?? "");
+      if (page && !path.startsWith("/api/")) return void response.writeHead(200, { "content-type": page.type }).end(page.content);
+      if (!script.worker) return void response.writeHead(404).end();
+      const given = await script
+        .worker(path, { method: request.method!, headers: request.headers as Record<string, string>, ...(chunks.length ? { body: Buffer.concat(chunks) } : {}) })
+        .catch((error) => new Response(`error code: 1101\n${error.stack}`, { status: 500 }));
+      return void response.writeHead(given.status, Object.fromEntries(given.headers)).end(Buffer.from(await given.arrayBuffer()));
     }
     const bearer = request.headers.authorization?.slice(7) ?? "";
     if (bearer.startsWith("signed.in-") && bearer !== fake.signedIn.access) return fail(401, 10000, "Authentication error");
@@ -127,11 +184,16 @@ export async function fakeCloudflare(port = 0) {
       if (request.method === "PUT") {
         const sent = await form();
         const metadata = JSON.parse(await (sent.get("metadata") as File).text());
-        const { manifest, done } = JSON.parse(Buffer.from(metadata.assets.jwt, "base64").toString());
+        const { manifest, done } = metadata.assets ? JSON.parse(Buffer.from(metadata.assets.jwt, "base64").toString()) : { manifest: {}, done: true };
         if (!done) return fail(400, 10000, "Files are missing");
         const code = metadata.main_module ? await (sent.get(metadata.main_module) as File).text() : null;
+        const modules: Record<string, string> = {};
+        for (const [name, file] of sent) if (name !== "metadata") modules[name] = await (file as File).text();
+        const secrets = { ...(metadata.keep_bindings?.includes("secret_text") ? scripts.get(id)?.secrets : {}) };
+        for (const { type, name, text } of metadata.bindings ?? []) if (type === "secret_text") secrets[name] = text;
+        const running = code === null ? { worker: null } : await start(id, metadata, modules, secrets);
         const paths = Object.fromEntries(Object.entries<{ hash: string }>(manifest).map(([file, { hash }]) => [file, hash]));
-        scripts.set(id, { id, tags: metadata.tags, modified_on: stamp, metadata, code, files: paths, public: scripts.get(id)?.public ?? false, secrets: metadata.keep_bindings?.includes("secret_text") ? (scripts.get(id)?.secrets ?? {}) : {}, timers: scripts.get(id)?.timers ?? [] });
+        scripts.set(id, { id, tags: metadata.tags, modified_on: stamp, metadata, code, ...running, files: paths, public: scripts.get(id)?.public ?? false, secrets, timers: scripts.get(id)?.timers ?? [] });
         return ok({ id, handlers: code ? ["fetch", ...(/\bqueue\(/.test(code) ? ["queue"] : [])] : [] });
       }
       if (!scripts.has(id)) return fail(404, 10007, "This Worker does not exist on your account.");
