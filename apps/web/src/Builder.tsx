@@ -12,7 +12,7 @@ import { Chat } from "./Chat.tsx";
 import { Composer } from "./Composer.tsx";
 import { ModelSelect } from "./ModelSelect.tsx";
 import { Online } from "./Online.tsx";
-import { Preview } from "./Preview.tsx";
+import { NotSent, Preview } from "./Preview.tsx";
 import { Bar } from "./Sidebar.tsx";
 import { chatOf, isReady, isRunning, refreshParts, useApp } from "./store.ts";
 import { Versions } from "./Versions.tsx";
@@ -203,6 +203,7 @@ export function Builder() {
             </IconButton>
           </Bar>
           <Preview key={reloads} ref={frame} phone={phone} />
+          <NotSent />
           {error && !running && (
             <div role="alert" className="flex items-center gap-3 border-t py-2 pr-2 pl-4 font-medium text-destructive">
               <span className="flex-1">Something in your app isn’t working.</span>

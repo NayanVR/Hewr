@@ -72,7 +72,7 @@ export function ServiceCard({ service, work }: { service: Service; work: Work })
           </div>
         )}
         <div className="flex flex-wrap items-center gap-x-2 border-t pt-2 text-muted-foreground">
-          <p className="min-w-40 flex-1">{preview ? "The preview uses its own keys, so what you try there is really sent." : "In the preview, nothing is really sent."}</p>
+          <p className="min-w-40 flex-1">{preview ? "The preview uses its own keys, so what you try there is really sent, at most 20 a day." : "In the preview you see what would be sent. Nobody gets it."}</p>
           {!doing &&
             (preview ? (
               <Button variant="ghost" size="sm" onClick={() => disconnect("preview")}>
@@ -122,7 +122,7 @@ function Connect({ service, where, id, button }: { service: Service; where: Wher
           <DialogDescription>
             {where === "online"
               ? "This goes straight into your own Cloudflare account, for your app only. Nobody can read it back there, and the AI never sees it."
-              : "Use a test account if you have one: what you try is really sent, and may cost money. This is kept on this computer only, and the AI isn’t shown it."}
+              : "The preview already shows what would be sent. With keys it’s really sent, at most 20 a day, and may cost money, so use a test account if you have one. This is kept on this computer only, and the AI isn’t shown it."}
           </DialogDescription>
         </DialogHeader>
         {steps.length > 0 && (

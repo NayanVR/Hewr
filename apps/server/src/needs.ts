@@ -19,7 +19,10 @@ const Wanted = Schema.Struct({
   label: Schema.optional(words(40)),
   for: Schema.optional(words(200)),
   cost: Schema.optional(words(300)),
-  keys: Schema.optional(Schema.Record(Schema.String, Schema.Struct({ label: words(60), help: Schema.optional(words(200)) }))),
+  /** The one address its keys may go to. Without it they go nowhere. */
+  site: Schema.optional(Schema.String.check(Schema.isPattern(/^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?$/))),
+  /** `open`: the app gets the key itself and not a stand-in, because it isn't secret or because something is checked with it. */
+  keys: Schema.optional(Schema.Record(Schema.String, Schema.Struct({ label: words(60), help: Schema.optional(words(200)), open: Schema.optional(Schema.Boolean) }))),
 });
 export type Wanted = typeof Wanted.Type;
 const NeedsFile = Schema.fromJsonString(

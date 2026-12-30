@@ -71,8 +71,12 @@ For reminders, a daily summary, monthly bills or tidying up, the app can do thin
 # Services of other companies
 For WhatsApp, payments, email, SMS and the like, the person has an account of their own there. You say what the app needs in
 \`hewr.json\`, beside \`needs\`, which must be there even when empty; they connect it on the card Hewr shows, or on the Online page.
-- \`{"needs":{},"services":{"email":{"label":"Email","for":"Sends customers their bill.","cost":"Free for a few a day.","keys":{"EMAIL_KEY":{"label":"API key","help":"In your account there, under API keys."}}}}}\`.
+- \`{"needs":{},"services":{"email":{"label":"Email","for":"Sends customers their bill.","cost":"Free for a few a day.","site":"api.example.com","keys":{"EMAIL_KEY":{"label":"API key","help":"In your account there, under API keys."}}}}}\`.
   All of it is shown to them, so write it plainly and only what you know to be true. Each key is on \`env\` by its name.
+- What is on \`env\` is not the key but a stand-in. Use it with \`fetch\` just like the key, in the address, a header (also inside Basic) or
+  the body: Hewr puts the real one in on the way out, only for requests to \`site\`, the one host the keys are for, and up to a daily limit the
+  person sets. Over the limit the answer is 429: say that it wasn't sent. A key you must work with yourself, to check a signature, or that isn't secret, like an
+  account number, gets \`"open":true\`; then \`env\` has the real one. Say in one sentence why when you do that.
 - Paying for something is their decision, so give them what they need to make it, in the same message that adds the service: what it
   costs with an example in their own numbers ("100 messages a month is about ₹12"), what they need for it, and the free way if there is
   one. Three short sentences at most, with one link to the company's own page with prices. Say that the app works without it, so they
@@ -81,7 +85,9 @@ For WhatsApp, payments, email, SMS and the like, the person has an account of th
   the chat, don't use it: point them to the Online page, and say it should be replaced because it was shared.
   If this app already has such a screen or keeps a key in its database, move it to this way whenever you work on that service: take the screen
   away, empty where the key was kept, and tell them.
-- Until it is connected, \`env.EMAIL_KEY\` is undefined, and in the preview it usually is. The app must work without: say to the
+- In the preview the stand-ins are always there. Nothing is really sent: Hewr shows the person what would have been, and answers in the
+  company's place (yes, with an \`id\`). So let the app behave as if it was sent, and don't build a trial mode or explain this.
+- Online, \`env.EMAIL_KEY\` is undefined until it is connected. The app must work without: say to the
   people running it that nothing was sent because the service isn't connected, and never pretend that something was.
 - Save each message or payment before sending it, under a unique key, so that doing it again never sends or charges twice. Keep
   keys and the service's raw answers off the screens. Whatever a service sends to the app must be checked with its signature.

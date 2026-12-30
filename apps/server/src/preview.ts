@@ -10,7 +10,7 @@ import { hasServer } from "../runtime/server.mjs";
 import { emit } from "./hub.ts";
 import { localReady, prepareLocal } from "./local.ts";
 import { exec, start, stopped } from "./proc.ts";
-import { previewKeys } from "./services.ts";
+import { previewKeys, shownBy } from "./services.ts";
 
 export class PreviewFailed extends Data.TaggedError("PreviewFailed")<{ message: string }> {}
 
@@ -108,7 +108,11 @@ const serve = Effect.fnUntraced(function* (project: Target, port: number) {
   const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
   yield* Effect.callback<void, PreviewFailed>((resume) => {
     const fail = (message: string) => resume(Effect.fail(new PreviewFailed({ message })));
-    child.on("message", (message) => (message === "server" ? void Effect.runFork(provide(project.id, child)) : resume(Effect.void)));
+    child.on("message", (message: any) => {
+      if (message === "server") Effect.runFork(provide(project.id, child));
+      else if (message.shown) Effect.runFork(Effect.ignore(Effect.map(shownBy(project.path, message.shown), (shown) => emit(project.id, { t: "shown", shown }))));
+      else if (message === "ready") resume(Effect.void);
+    });
     child.once("error", (error) => fail(error.message));
     child.once("close", () => fail(stderr.trim() || "The preview stopped."));
   });

@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Service } from "@hewr/contracts";
 import { Effect } from "effect";
+import { KNOWN } from "../runtime/known.mjs";
 import * as cloudflare from "./cloudflare.ts";
 import { dataDir } from "./env.ts";
 import { readServices, type Wanted } from "./needs.ts";
@@ -18,6 +19,8 @@ type Guide = {
   cost: string;
   prices: string;
   before: string[];
+  /** In plain words, what the app wanted to send. */
+  shown: (body: any) => { to: string; text: string };
   steps: Service["steps"];
   keys: Service["keys"];
   /** Asks the service itself whether these work. Gives back whose account it is. */
@@ -48,6 +51,10 @@ const GUIDES: { [key: string]: Guide } = {
       "Meta has to approve the text of a message that you send first. That can take a day, and Meta decides which of the two prices it gets.",
       "Free instead: a button that opens WhatsApp with the message ready, and you press send.",
     ],
+    shown: ({ to, text, template }) => ({
+      to: String(to ?? ""),
+      text: text?.body ?? [template?.name, (template?.components ?? []).flatMap((part: any) => (part.parameters ?? []).map((one: any) => one.text)).filter(Boolean).join(", ")].filter(Boolean).join(": "),
+    }),
     steps: [
       { text: "You need a WhatsApp Business account at Meta. Its own guide shows how to get one.", link: "https://developers.facebook.com/docs/whatsapp/cloud-api/get-started" },
       { text: "In Meta’s business settings, open System users and add one. Give it full control of your app and your WhatsApp account.", link: "https://business.facebook.com/latest/settings" },
@@ -74,6 +81,10 @@ const GUIDES: { [key: string]: Guide } = {
       "Razorpay checks your business and your website before you can take real payments. That can take a few days.",
       "Free instead: people pay you in person or straight to your UPI, and you tick it off in the app.",
     ],
+    shown: ({ amount, description = "", customer }) => ({
+      to: String(customer?.name ?? customer?.contact ?? ""),
+      text: `${typeof amount === "number" ? `A request to pay ₹${amount / 100}` : "A question about a payment"}${description && `: ${description}`}`,
+    }),
     steps: [
       { text: "You need a Razorpay account. Before you can take real payments it checks your business and your website, which can take a few days. Give it your app’s link.", link: "https://dashboard.razorpay.com/" },
       { text: "At the top of its dashboard, choose Test Mode to try things out, or Live Mode for real payments. Each has keys of its own." },
@@ -106,6 +117,26 @@ const describe = (key: string, wanted: Wanted): Omit<Service, "online" | "previe
 
 /** What the AI may say about the cost of a service Hewr knows. The same words as on the card, so the two never disagree. */
 export const factsOf = (key: string) => [GUIDES[key]!.cost, ...GUIDES[key]!.before, `Prices: ${GUIDES[key]!.prices}`].join(" ");
+
+/** What the preview kept from being sent, as something to show. Written by the app, so nothing in it can be counted on. */
+export const shownBy = Effect.fnUntraced(function* (path: string, { service, body }: { service: string; body: string }) {
+  const wanted = (yield* readServices(path)).get(service);
+  const label = wanted ? labelOf(service, wanted) : service;
+  let sent: any = {};
+  try {
+    sent = JSON.parse(body) ?? {};
+  } catch {
+    sent = Object.fromEntries(new URLSearchParams(body)); // As older services take it.
+  }
+  const plain = (...values: unknown[]) => values.find((value) => typeof value === "string") as string | undefined;
+  let said = { to: plain(sent.to, sent.To, sent.email, sent.phone, Array.isArray(sent.to) ? sent.to[0] : null) ?? "", text: plain(sent.subject, sent.text, sent.message, sent.body, sent.Body) ?? "" };
+  try {
+    if (Object.hasOwn(KNOWN, service)) said = GUIDES[service]!.shown(sent);
+  } catch {
+    // Not in the form this company takes. The label alone still says that something would have gone out.
+  }
+  return { label, to: String(said.to).slice(0, 100), text: String(said.text).slice(0, 500) };
+});
 
 export const labelOf = (key: string, wanted: Wanted) => describe(key, wanted).label;
 
@@ -162,7 +193,7 @@ export const view = Effect.fnUntraced(function* (project: Target, connection: cl
 const find = Effect.fnUntraced(function* (project: Target, key: string) {
   const wanted = (yield* readServices(project.path)).get(key);
   if (!wanted) return yield* new Problem("Your app no longer uses this.");
-  return describe(key, wanted);
+  return { ...describe(key, wanted), host: Object.hasOwn(KNOWN, key) ? KNOWN[key]!.host : wanted.site };
 });
 
 /** Nothing that was typed in may show up in an error, whoever wrote it. */
@@ -175,7 +206,8 @@ export type Place = { where: "preview" } | { where: "online"; connection: cloudf
 
 /** Gives back what to note in the history. */
 export const connect = Effect.fnUntraced(function* (project: Target, key: string, sent: Values, place: Place) {
-  const { label, keys } = yield* find(project, key);
+  const { label, keys, host } = yield* find(project, key);
+  if (!host) return yield* new Problem(`Your app doesn’t say yet where the keys of ${label} may go, so Hewr won’t give them to it. Ask in the chat to have that added, then try again.`, `services.${key}: no "site" in hewr.json`);
   const values = Object.fromEntries(keys.map(({ name }) => [name, sent[name]?.trim() ?? ""]));
   const empty = keys.find(({ name }) => !values[name]);
   if (empty) return yield* new Problem(`${empty.label} is empty.`);

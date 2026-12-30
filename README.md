@@ -125,6 +125,20 @@ something changed. Without that, an older chat never hears about what Hewr learn
 A service that costs money is the person's decision: the card and the message both say what it costs, with an example, what it takes,
 and what is free instead. The words for services Hewr knows come from `GUIDES` for both.
 
+## The Keeper
+
+Between an app and everything that matters stands a small program of ours, `runtime/keeper.mjs`. The AI writes the app; it never
+writes, changes or gets around the Keeper. Why it exists is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+- **`around.mjs` is built into every app's server.** It gives the app an `env` with databases that work like D1, and looks at what
+  goes out through `fetch`. An app can't tell that there is a Keeper, so older apps run on it unchanged.
+- **Keys are stand-ins.** The app has `hewr.WHATSAPP_TOKEN.key`. The Keeper puts the real one in, in the address, a header or the
+  body, only for the host in `known.mjs` or under `site` in `hewr.json`, and up to a limit a day. A key marked `open` is given as it is.
+- **The preview runs the same Keeper**, without keys. What the app wants to send is shown under the preview, and `pretend.mjs` answers
+  in the company's place, with a payment page that takes no money. Checked on Cloudflare's own runtime by `site.test.ts`.
+- **`env` in the code and `hewr.json` have to agree.** `checkList` refuses a server that uses something the list doesn't have.
+- Raise `KEEPER` in `standin.mjs` with every change to it or to `keeper.mjs`.
+
 ## What an app uses online
 
 ```
@@ -146,8 +160,8 @@ WhatsApp, payments, email: `"services": { "whatsapp": { "for": "Tells customers 
 
 - **The key's name is shared, never its value.** `hewr.json` has the names, and goes along with the code. The value goes from
   the person into the Worker's own secrets at Cloudflare, which can replace it but not show it. Hewr keeps no copy.
-- **The preview has keys of its own**, if the person wants: on this computer, in `~/.hewr/keys/<app>.json`. `local.mjs` takes them
-  out of every error it reports, because those end up in the chat. Without them the app has to say that nothing was sent.
+- **The preview has keys of its own**, if the person wants: on this computer, in `~/.hewr/keys/<app>.json`. The Keeper then really sends,
+  at most 20 a day. `local.mjs` takes them out of every error it reports, because those end up in the chat.
 - **`GUIDES` holds the services Hewr knows**: the steps, the cost with an example, what to know before deciding, and a check with the service itself before anything is saved.
   For any other, the words come from the AI; the screen says so, and shows no links from it.
 - **Razorpay uses payment links**, and the app asks Razorpay whether one was paid. No signatures, no messages from Razorpay to set up,

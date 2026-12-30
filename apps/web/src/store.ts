@@ -1,4 +1,4 @@
-import type { Chat, ChatItem, ListedProject, PartsView, PreviewState, Project, ProjectEvent, SetupStatus } from "@hewr/contracts";
+import type { Chat, ChatItem, ListedProject, PartsView, PreviewState, Project, ProjectEvent, SetupStatus, Shown } from "@hewr/contracts";
 import { toast } from "sonner";
 import { create } from "zustand";
 import { api, attempt, watchProject } from "./api.ts";
@@ -11,6 +11,8 @@ export type OpenProject = {
   items: readonly ChatItem[];
   more: boolean;
   preview: PreviewState;
+  /** What the preview would have sent, newest last. */
+  shown?: readonly Shown[];
   /** The one-time download before anything can go online, in MB. */
   download?: { done: number; total: number } | null;
 };
@@ -87,7 +89,9 @@ export function applyEvent(open: OpenProject | null, event: ProjectEvent): OpenP
     case "chats":
       return { ...open, chats: event.chats };
     case "preview":
-      return { ...open, preview: event.preview };
+      return { ...open, preview: event.preview, ...(event.preview.phase === "ready" ? {} : { shown: [] }) };
+    case "shown":
+      return { ...open, shown: [...(open.shown ?? []), event.shown].slice(-3) };
     case "download":
       return { ...open, download: event.progress };
   }

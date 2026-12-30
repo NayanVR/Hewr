@@ -109,6 +109,9 @@ export const PreviewState = Struct({
 });
 export type PreviewState = typeof PreviewState.Type;
 
+export const Shown = Struct({ label: String, to: String, text: String });
+export type Shown = typeof Shown.Type;
+
 export const ProjectEvent = Union([
   Struct({ t: Literal("snapshot"), project: Project, chats: Array(Chat), chat: String, items: Array(ChatItem), more: Boolean, preview: PreviewState }),
   Struct({ t: Literal("project"), project: Project }),
@@ -116,6 +119,8 @@ export const ProjectEvent = Union([
   Struct({ t: Literal("item"), item: ChatItem }),
   Struct({ t: Literal("text"), id: Finite, delta: String }),
   Struct({ t: Literal("preview"), preview: PreviewState }),
+  /** The app in the preview wanted to send something to another company. It was shown instead. */
+  Struct({ t: Literal("shown"), shown: Shown }),
   /** The one-time download before anything can go online, in MB. Null when it is over. */
   Struct({ t: Literal("download"), progress: NullOr(Struct({ done: Finite, total: Finite })) }),
 ]);

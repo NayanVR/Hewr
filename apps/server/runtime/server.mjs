@@ -5,6 +5,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { servicesOf } from "./known.mjs";
 
 /** The version of Cloudflare's runtime apps are written for. The preview's own must be at least this new. */
 export const RUNTIME = { date: "2026-12-01", flags: ["nodejs_compat"] };
@@ -42,39 +43,54 @@ export function schedulesOf({ needs = {}, schedules = {} }) {
   if (all.length && !database) throw new Error('schedules: also needs a database in "needs", to note when each was last done');
   return { all, database };
 }
-const readList = (root) => (existsSync(join(root, "hewr.json")) ? JSON.parse(readFileSync(join(root, "hewr.json"), "utf8")) : {});
+/** The list of what an app needs. */
+export const readList = (root) => (existsSync(join(root, "hewr.json")) ? JSON.parse(readFileSync(join(root, "hewr.json"), "utf8")) : {});
 
-/** In front of a server that does things by itself: what decides when. Without schedules nothing is added. */
-const ENTRY = "hewr-schedules";
-function schedulePlugin(root) {
+/** What is really started: the app's server, with the Keeper around it and, if it does things by itself, what decides when. */
+const ENTRY = "hewr-server";
+function entryPlugin(root) {
   const { all, database } = schedulesOf(readList(root));
-  if (!all.length) return null;
   const path = (file) => JSON.stringify(file.replaceAll("\\", "/"));
+  const ours = (file) => path(join(import.meta.dirname, file));
   const server = path(join(root, "server/index.ts"));
+  const code = `import { around } from ${ours("around.mjs")};
+import app from ${server};
+import { withSchedules } from ${ours("schedule.mjs")};
+export * from ${server};
+export default around(${all.length ? `withSchedules(app, ${JSON.stringify(all)}, "${bindingOf(database)}")` : "app"});`;
   return {
-    name: "hewr-schedules",
+    name: ENTRY,
     enforce: "pre",
     resolveId: (id) => (id.endsWith(ENTRY) ? `\0${ENTRY}` : undefined), // Vite puts the app's folder in front of it.
-    load: (id) =>
-      id === `\0${ENTRY}`
-        ? `import app from ${server};\nimport { withSchedules } from ${path(join(import.meta.dirname, "schedule.mjs"))};\nexport * from ${server};\nexport default withSchedules(app, ${JSON.stringify(all)}, "${bindingOf(database)}");`
-        : undefined,
+    load: (id) => (id === `\0${ENTRY}` ? code : undefined),
   };
+}
+
+/** What the server asks its `env` for has to be in `hewr.json`, or nobody is told what the app needs. */
+function checkList(root, files) {
+  const { needs = {}, services = {} } = readList(root);
+  const known = new Set([...Object.keys(needs).map(bindingOf), ...servicesOf({ services }).flatMap(({ keys }) => keys)]);
+  const own = `${root.replaceAll("\\", "/")}/server/`;
+  for (const file of files) {
+    if (!file.startsWith(own) || !existsSync(file)) continue;
+    for (const [, name] of readFileSync(file, "utf8").matchAll(/(?<!process\.)\benv\.([A-Z][A-Z0-9_]*)\b/g)) {
+      if (!known.has(name)) throw new Error(`${file.slice(own.length - "server/".length)} uses env.${name}, but hewr.json does not list it`);
+    }
+  }
 }
 
 /** The server as one file, and the files it was made from. */
 export async function bundleServer(vite, root) {
-  const plugin = schedulePlugin(root);
   const built = await vite.build({
     root,
     configFile: false,
     publicDir: false,
-    plugins: [plugin],
+    plugins: [entryPlugin(root)],
     logLevel: "silent", // Errors are thrown.
     ssr: { noExternal: true, target: "webworker" },
     define: { "process.env.NODE_ENV": '"production"' },
     build: {
-      ssr: plugin ? ENTRY : "server/index.ts",
+      ssr: ENTRY,
       write: false,
       minify: false,
       target: "es2023",
@@ -82,7 +98,9 @@ export async function bundleServer(vite, root) {
     },
   });
   const [main] = [built].flat()[0].output;
-  return { code: main.code, files: main.moduleIds ?? [] };
+  const files = main.moduleIds ?? [];
+  checkList(root, files);
+  return { code: main.code, files };
 }
 
 /** What the server knows a part by: `order-photos` is `env.ORDER_PHOTOS`. */

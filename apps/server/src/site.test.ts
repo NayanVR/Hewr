@@ -7,10 +7,11 @@ import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { Effect } from "effect";
+import { fileURLToPath } from "node:url";
+import { Effect, Stream } from "effect";
 import { fakeCloudflare } from "./cloudflare.fake.ts";
 import { cleanUp, freePort } from "./fake.ts";
+import { loadWorker } from "./workers.fake.ts";
 
 // A real app made from the starter, built by the real Vite, with its server on Cloudflare's real runtime. Only the account
 // is pretend. The first run downloads that runtime, about 60 MB.
@@ -44,6 +45,7 @@ const site = await import("./site.ts");
 const git = await import("./git.ts");
 const cloudflare = await import("./cloudflare.ts");
 const { openPreview, closePreview, previewState, restartPreview, tryNow } = await import("./preview.ts");
+const { listen } = await import("./hub.ts");
 const { killAll } = await import("./proc.ts");
 const run = Effect.runPromise;
 const KEY = "test-token-0123456789-abcdefghij";
@@ -190,14 +192,14 @@ test("apps", { concurrency: true }, (t) => Promise.all([
     assert.match((await run(parts.planSite(a.project, false))).problem!.text, /rewritten after it went online/);
   
     // What the version online still uses is not removed, and stops getting messages once it no longer does.
-    await a.change("Simpler", { [`${STEPS}/0001_orders.sql`]: FIRST, "hewr.json": a.needs({ "shop-orders": "database" }) });
+    await a.change("Simpler", { [`${STEPS}/0001_orders.sql`]: FIRST, "hewr.json": a.needs({ "shop-orders": "database" }), "server/index.ts": SERVER.replace(/\n.*MSGS.*/, "") });
     assert.equal((await run(parts.status(a.project))).parts.find((p) => p.id === "queue.msgs")?.state, "online");
     await a.publish();
     assert.equal((await run(parts.status(a.project))).parts.find((p) => p.id === "queue.msgs")?.state, "leaving");
     assert.equal(fake.consumers.get(queue)!.length, 0);
   }),
   t.test("a service's keys go to the app online, survive an update, and show up nowhere else", async () => {
-    const services = { whatsapp: { for: "Says when a repair is ready." }, email: { keys: { EMAIL_KEY: { label: "API key" } } } };
+    const services = { whatsapp: { for: "Says when a repair is ready." }, email: { site: "api.example.com", keys: { EMAIL_KEY: { label: "API key" } } } };
     const a = await app({ "server/index.ts": "export default { fetch: () => new Response('hi') }", "hewr.json": JSON.stringify({ needs: {}, services }) });
     const { id } = a.project;
     const states = async () => (await run(parts.status(a.project))).services.map((s) => [s.key, s.known, s.online, s.preview]);
@@ -250,31 +252,68 @@ test("apps", { concurrency: true }, (t) => Promise.all([
     await a.change("Clash", { "hewr.json": JSON.stringify({ needs: { "email-key": { type: "database" } }, services }) });
     assert.match((await run(parts.status(a.project))).problem?.detail ?? "", /both a key and a part/);
   }),
-  t.test("the preview has its own keys, and keeps them out of what it reports", async () => {
-    const services = { email: { keys: { EMAIL_KEY: { label: "API key" } } } };
-    const code = "export default { fetch: (r, env) => { if (r.url.endsWith('/broken')) throw new Error('no ' + env.EMAIL_KEY); return Response.json({ size: env.EMAIL_KEY?.length ?? null }); } }";
-    const a = await app({ "server/index.ts": code, "hewr.json": JSON.stringify({ needs: {}, services }) });
+  t.test("the preview shows what would be sent, sends it only with keys of its own, and keeps those out of the app", async () => {
+    // Another company: remembers what reached it.
+    const reached: string[] = [];
+    const company = createServer((request, response) => {
+      let body = "";
+      request.on("data", (chunk) => (body += chunk)).on("end", () => (reached.push(`${request.url} ${request.headers.authorization} ${body}`), response.end('{"real":true}')));
+    }).listen(0, "127.0.0.1");
+    await new Promise((resolve) => company.once("listening", resolve));
+    const site = `127.0.0.1:${(company.address() as AddressInfo).port}`;
+    const list = (site: string) => JSON.stringify({ needs: {}, services: { email: { label: "Email", site, keys: { EMAIL_KEY: { label: "API key" }, EMAIL_ID: { label: "Account", open: true } } } } });
+    const code = `export default { async fetch(request, env) {
+      const kind = new URL(request.url).pathname.split("/").pop();
+      if (kind === "key") return Response.json([env.EMAIL_KEY, env.EMAIL_ID, "KEEPER" in env]);
+      if (kind === "broken") throw new Error("no " + env.EMAIL_ID);
+      const url = kind === "other" ? "http://127.0.0.1:1/x" : "http://${site}/send?key=" + env.EMAIL_KEY;
+      const answer = await fetch(url, { method: "POST", headers: { authorization: "Basic " + btoa(env.EMAIL_ID + ":" + env.EMAIL_KEY), "content-type": "application/json" }, body: JSON.stringify({ to: "asha@example.com", subject: "Your bill" }) });
+      return Response.json([answer.status, await answer.json()]);
+    } }`;
+    const a = await app({ "server/index.ts": code, "hewr.json": list(site) });
     const target = { ...a.project, port: await freePort() };
     const url = `http://127.0.0.1:${target.port}/api/`;
-    const size = async () => ((await (await fetch(url)).json()) as { size: number | null }).size;
-    await run(openPreview(target));
-    assert.equal(await size(), null);
-    assert.equal((await run(parts.connectService(a.project, "email", "preview", { EMAIL_KEY: SECRET }))).services[0]!.preview, true);
+    const ask = async (what: string) => (await (await fetch(url + what)).json()) as any[];
+    const told: any[] = [];
+    const listening = await run(Effect.scoped(Effect.gen(function* () {
+      const events = yield* listen(a.project.id);
+      yield* openPreview(target);
+      assert.deepEqual(yield* Effect.promise(() => ask("key")), ["hewr.EMAIL_KEY.key", "preview", false]);
+      const [status, answer] = yield* Effect.promise(() => ask("send"));
+      assert.equal(status, 200);
+      assert.match(answer.id, /^preview_/);
+      yield* events.pipe(Stream.filter((event) => event.t === "shown"), Stream.take(1), Stream.runForEach((event) => Effect.sync(() => told.push(event))));
+      return true;
+    })));
+    assert.ok(listening);
+    assert.deepEqual(told, [{ t: "shown", shown: { label: "Email", to: "asha@example.com", text: "Your bill" } }]);
+    assert.equal(reached.length, 0);
+
+    // With keys: the app still only has the stand-in, and the company gets the real one. No other address does.
+    const values = { EMAIL_KEY: SECRET, EMAIL_ID: "shop-7-account" };
+    assert.equal((await run(parts.connectService(a.project, "email", "preview", values))).services[0]!.preview, true);
     await run(restartPreview(target));
-    assert.equal(await size(), SECRET.length);
+    assert.deepEqual(await ask("key"), ["hewr.EMAIL_KEY.key", "shop-7-account", false]);
+    assert.deepEqual(await ask("send"), [200, { real: true }]);
+    assert.deepEqual(reached, [`/send?key=${SECRET} Basic ${Buffer.from(`shop-7-account:${SECRET}`).toString("base64")} {"to":"asha@example.com","subject":"Your bill"}`]);
+    assert.equal((await ask("other"))[0], 403);
+    for (let sent = 1; sent < 20; sent++) assert.equal((await ask("send"))[0], 200);
+    assert.equal((await ask("send"))[0], 429);
+    assert.equal(reached.length, 20);
+    company.close();
 
     const socket = new WebSocket(`ws://127.0.0.1:${target.port}`, "vite-hmr");
-    const told = new Promise<string>((resolve) => (socket.onmessage = ({ data: text }) => /"error"/.test(String(text)) && resolve(String(text))));
+    const heard = new Promise<string>((resolve) => (socket.onmessage = ({ data: text }) => /"error"/.test(String(text)) && resolve(String(text))));
     await new Promise((resolve, reject) => ((socket.onopen = resolve), (socket.onerror = reject)));
     await fetch(`${url}broken`);
-    const message = await told;
+    assert.match(await heard, /no •••/);
+    // Something the server uses and nobody was told about is a mistake to repair, not a key that is silently missing.
+    const missed = new Promise<string>((resolve) => (socket.onmessage = ({ data: text }) => /does not list/.test(String(text)) && resolve(String(text))));
+    await a.change("Unlisted", { "server/index.ts": `${code} // env.SMS_KEY` });
+    assert.match(await missed, /env\.SMS_KEY/);
     socket.close();
-    assert.match(message, /no •••/);
-    assert.ok(!message.includes(SECRET));
 
     await run(parts.disconnectService(a.project, "email", "preview"));
-    await run(restartPreview(target));
-    assert.equal(await size(), null);
     closePreview(a.project.id);
   }),
   t.test("an app does things by itself: what is due, once, and how it went", async () => {
@@ -308,9 +347,7 @@ test("apps", { concurrency: true }, (t) => Promise.all([
     assert.deepEqual(await seen(), [["reminders", "on", null], ["bills", "on", null]]);
 
     // The very code that went online, woken at different moments, with the pretend account's database behind it.
-    const file = join(home, `${a.project.id}.mjs`);
-    writeFileSync(file, a.script()!.code!);
-    const worker = (await import(pathToFileURL(file).href)).default;
+    const worker = (await loadWorker({ "server.js": a.script()!.code! }, "server.js", {})).default;
     const prepare = (sql: string, values: any[] = []): any => ({
       bind: (...next: any[]) => prepare(sql, next),
       run: async () => db.prepare(sql).run(...values),

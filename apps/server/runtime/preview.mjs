@@ -47,7 +47,8 @@ const server = await vite.createServer({
       configureServer({ middlewares, watcher, ws }) {
         void local?.dispose(); // Vite starts over when its own settings change.
         const report = (message) => ws.send({ type: "error", err: { message, stack: "" } });
-        local = localServer({ vite, root, data, keys, runtime, report });
+        const show = (shown) => process.send({ shown });
+        local = localServer({ vite, root, port, data, keys, runtime, report, show });
         middlewares.use(local.handle);
         let soon;
         watcher.on("all", (_event, file) => {
