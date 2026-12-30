@@ -16,6 +16,8 @@ type Values = { readonly [name: string]: string };
 type Guide = {
   label: string;
   cost: string;
+  prices: string;
+  before: string[];
   steps: Service["steps"];
   keys: Service["keys"];
   /** Asks the service itself whether these work. Gives back whose account it is. */
@@ -35,11 +37,17 @@ const ask = (label: string, url: string, authorization: string) =>
 const razorpayUrl = process.env.HEWR_RAZORPAY_URL ?? "https://api.razorpay.com/v1";
 const metaUrl = process.env.HEWR_META_URL ?? "https://graph.facebook.com/v26.0";
 
-/** The services Hewr knows. What is said here wins over what the AI wrote. Checked with their own pages: Meta 2026-12-28, Razorpay 2026-12-29. */
+/** The services Hewr knows. What is said here wins over what the AI wrote. Checked with their own pages: Meta 2026-12-29 (its rate card in rupees, the same on 2027-01-01), Razorpay 2026-12-29. */
 const GUIDES: { [key: string]: Guide } = {
   whatsapp: {
     label: "WhatsApp",
-    cost: "Meta charges for each message that arrives. How much depends on the country and the kind of message. It asks for a way to pay.",
+    cost: "Meta charges for each message that arrives. To a number in India that is about ₹0.12 for news about someone’s order, booking or bill, and about ₹0.86 for an offer, before tax. So 100 messages cost about ₹12 or ₹86. Other countries have other prices.",
+    prices: "https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing",
+    before: [
+      "You need a phone number that isn’t on WhatsApp now, and a way to pay Meta.",
+      "Meta has to approve the text of a message that you send first. That can take a day, and Meta decides which of the two prices it gets.",
+      "Free instead: a button that opens WhatsApp with the message ready, and you press send.",
+    ],
     steps: [
       { text: "You need a WhatsApp Business account at Meta. Its own guide shows how to get one.", link: "https://developers.facebook.com/docs/whatsapp/cloud-api/get-started" },
       { text: "In Meta’s business settings, open System users and add one. Give it full control of your app and your WhatsApp account.", link: "https://business.facebook.com/latest/settings" },
@@ -60,7 +68,12 @@ const GUIDES: { [key: string]: Guide } = {
   },
   razorpay: {
     label: "Razorpay",
-    cost: "Razorpay keeps 2% of most payments, plus GST. Cards from abroad and a few others cost more. Nothing to pay up front.",
+    cost: "Razorpay keeps 2% of most payments, plus GST: about ₹12 of ₹500. Cards from abroad and a few others cost more. Nothing to pay up front.",
+    prices: "https://razorpay.com/pricing/",
+    before: [
+      "Razorpay checks your business and your website before you can take real payments. That can take a few days.",
+      "Free instead: people pay you in person or straight to your UPI, and you tick it off in the app.",
+    ],
     steps: [
       { text: "You need a Razorpay account. Before you can take real payments it checks your business and your website, which can take a few days. Give it your app’s link.", link: "https://dashboard.razorpay.com/" },
       { text: "At the top of its dashboard, choose Test Mode to try things out, or Live Mode for real payments. Each has keys of its own." },
@@ -86,10 +99,13 @@ const GUIDES: { [key: string]: Guide } = {
 const describe = (key: string, wanted: Wanted): Omit<Service, "online" | "preview" | "whose"> => {
   const guide = Object.hasOwn(GUIDES, key) ? GUIDES[key] : undefined;
   const about = wanted.for ?? "";
-  if (guide) return { key, about, known: true, label: guide.label, cost: guide.cost, steps: guide.steps, keys: guide.keys };
+  if (guide) return { key, about, known: true, label: guide.label, cost: guide.cost, prices: guide.prices, before: guide.before, steps: guide.steps, keys: guide.keys };
   const keys = Object.entries(wanted.keys ?? {}).map(([name, { label, help = "" }]) => ({ name, label, help }));
-  return { key, about, known: false, label: wanted.label ?? key.charAt(0).toUpperCase() + key.slice(1).replaceAll("-", " "), cost: wanted.cost ?? "", steps: [], keys };
+  return { key, about, known: false, label: wanted.label ?? key.charAt(0).toUpperCase() + key.slice(1).replaceAll("-", " "), cost: wanted.cost ?? "", before: [], steps: [], keys };
 };
+
+/** What the AI may say about the cost of a service Hewr knows. The same words as on the card, so the two never disagree. */
+export const factsOf = (key: string) => [GUIDES[key]!.cost, ...GUIDES[key]!.before, `Prices: ${GUIDES[key]!.prices}`].join(" ");
 
 export const labelOf = (key: string, wanted: Wanted) => describe(key, wanted).label;
 

@@ -18,7 +18,7 @@ const words = (max: number) => Schema.Trim.check(Schema.isMinLength(1), Schema.i
 const Wanted = Schema.Struct({
   label: Schema.optional(words(40)),
   for: Schema.optional(words(200)),
-  cost: Schema.optional(words(200)),
+  cost: Schema.optional(words(300)),
   keys: Schema.optional(Schema.Record(Schema.String, Schema.Struct({ label: words(60), help: Schema.optional(words(200)) }))),
 });
 export type Wanted = typeof Wanted.Type;

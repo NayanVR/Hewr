@@ -44,7 +44,10 @@ type About = PartsPlan["about"] | "services";
 /** Ask for something that takes a while, and show what comes back. `doing` says what is going on, and in which part of the page. */
 export function useWork() {
   const id = useApp((s) => s.current!);
-  const [doing, setDoing] = useState<{ about: About; label: string } | null>(null);
+  const [asked, setDoing] = useState<{ about: About; label: string } | null>(null);
+  // Also there after leaving the page and coming back, while it is still going on.
+  const download = useApp((s) => s.open?.download);
+  const doing = download ? { about: "parts" as const, label: `Downloading what Hewr needs, just this once: ${download.done} of ${download.total} MB` } : asked;
   const go = async (about: About, label: string, work: Promise<PartsView>) => {
     setDoing({ about, label });
     const next = await attempt(work);
@@ -100,7 +103,7 @@ export function Review({ view, plan, work }: { view: PartsView; plan: PartsPlan;
 const review = (view: PartsView, { id, go }: Work, remove: string[] = []) =>
   go(
     "parts",
-    view.toolsReady ? "Working out what will change…" : "Getting ready. The first time downloads about 75 MB, so it can take a few minutes…",
+    view.toolsReady ? "Working out what will change…" : "Getting ready…",
     api("parts.plan", { id, remove }),
   );
 

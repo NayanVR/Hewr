@@ -44,6 +44,7 @@ export const freePort = () =>
 const CLAUDE = `const { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } = require("node:fs");
 const { dirname } = require("node:path");
 if (process.argv[2] === "auth") { console.log('{"loggedIn":true,"subscriptionType":"max"}'); process.exit(); }
+if (process.argv[2] === "--help") { console.log("--system-prompt-snapshot <on|off>"); process.exit(); }
 const say = (line) => console.log(JSON.stringify(line));
 const stream = (event) => say({ type: "stream_event", event });
 const prompt = readFileSync(0, "utf8");

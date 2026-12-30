@@ -107,6 +107,20 @@ const CLOSED = ["localhost", "127.0.0.1", "[::1]", "0.0.0.0"].map((name) => `Web
 /** Hewr's own folder holds the user's keys. `//` is how Claude writes an absolute path, with `c/` for the C: drive. */
 export const keysOf = (dir: string) => `//${dir.replace(/^([a-z]):/i, (_, drive: string) => drive.toLowerCase()).replaceAll("\\", "/").replace(/^\//, "")}/**`;
 
+/**
+ * Claude keeps the instructions a chat began with, so an older chat would never hear about what Hewr learned since, or what the
+ * person changed in Settings. This has it read them again. A Claude that is too old to know the switch doesn't need it.
+ */
+const FRESH = "--system-prompt-snapshot";
+let knowsFresh: boolean | null = null;
+const freshRules = Effect.fnUntraced(function* (bin: string[]) {
+  if (knowsFresh === null) {
+    const { code, out } = yield* exec(bin[0]!, [...bin.slice(1), "--help"], { env: claudeEnv() });
+    if (code === 0) knowsFresh = out.includes(FRESH);
+  }
+  return knowsFresh ? [FRESH, "off"] : [];
+});
+
 // ponytail: one process per message, about a second of start-up each; keep one open with
 // --input-format stream-json if that second turns out to matter.
 /** One message to Claude, as events that always finish with an `end`. Interrupting it stops Claude and everything Claude started. */
@@ -135,7 +149,7 @@ export const run = (options: Run): Stream.Stream<AgentEvent> =>
         "--disable-slash-commands",
         "--append-system-prompt", [VOICE, HANDS, options.wishes].filter(Boolean).join("\n\n"),
         ...(options.model ? ["--model", options.model] : []),
-        ...(options.session ? ["--resume", options.session] : []),
+        ...(options.session ? ["--resume", options.session, ...(yield* freshRules(bin))] : []),
       ];
       const child = yield* Effect.acquireRelease(
         Effect.sync(() => start(bin[0], [...bin.slice(1), ...args], { cwd: options.cwd, env: claudeEnv(), stdio: ["pipe", "pipe", "pipe"] })),

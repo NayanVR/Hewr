@@ -4,7 +4,7 @@ import * as work from "./chats.ts";
 import { setApiKey } from "./claude.ts";
 import { chats, items, projects, settings } from "./db.ts";
 import * as git from "./git.ts";
-import { listen } from "./hub.ts";
+import { EVERYONE, listen } from "./hub.ts";
 import * as parts from "./parts.ts";
 import * as providers from "./providers.ts";
 import { previewState, tryNow, watch } from "./preview.ts";
@@ -73,7 +73,7 @@ export const handlers = Api.toLayer({
         const latest = all.filter((c) => !c.archived).sort((a, b) => b.updatedAt - a.updatedAt)[0];
         const chat = wanted ? all.find((c) => c.id === wanted)?.id : (latest?.id ?? work.create(project));
         if (!chat) return yield* new Refused({ message: "This chat is no longer in Hewr." });
-        const events = yield* listen(id, chat); // Before reading, so nothing falls between.
+        const events = yield* listen(id, chat, EVERYONE); // Before reading, so nothing falls between.
         yield* watch(id, () => work.showingRuns(id));
         yield* Effect.forkDetach(work.show(project, chat), { startImmediately: true });
         if (chats.get(chat)?.unread) {

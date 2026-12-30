@@ -218,7 +218,7 @@ test("settings reach Claude, and an app's own come first", async () => {
     await seen.until("the version", () => seen.kinds().filter((kind) => kind === "version").length > before && !seen.isRunning());
     const args: string[] = JSON.parse(readFileSync(join(copy, "node_modules/claude-args.json"), "utf8"));
     const after = (flag: string) => (args.includes(flag) ? args[args.indexOf(flag) + 1]! : null);
-    return { model: after("--model"), prompt: after("--append-system-prompt")! };
+    return { model: after("--model"), prompt: after("--append-system-prompt")!, snapshot: after("--system-prompt-snapshot") };
   };
   const plain = await argsFor("one");
   assert.equal(plain.model, null);
@@ -231,6 +231,7 @@ test("settings reach Claude, and an app's own come first", async () => {
   const both = await argsFor("three");
   assert.equal(both.model, "opus");
   assert.match(both.prompt, /Write in Gujarati[^]*Prices in rupees/);
+  assert.equal(both.snapshot, "off", "a chat that goes on hears about it too");
 
   // The window was told, and working on an app that was put away brought it back.
   const latest = seen.events.findLast((event) => event.t === "project")!;

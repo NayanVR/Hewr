@@ -21,6 +21,8 @@ Apps are saved in `~/Hewr`, Hewr's own state in `~/.hewr`. Set `HEWR_PROJECTS_DI
 
 ## How it fits together
 
+This is what is built. Where it goes next, and why: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ```
 apps/desktop    Electron: a window, and the server as a child process. Nothing else.
 apps/web        React UI. Talks only to the server, so a browser or a phone can run it too.
@@ -115,6 +117,14 @@ Below 1100 px the sidebar is a drawer. Build stays mounted behind the other page
 shadcn/ui on Base UI, themed in one file, `apps/web/src/index.css`. [DESIGN.md](apps/web/DESIGN.md) says what the tokens
 are for and which rules hold. Add a component with `pnpm dlx shadcn@latest add <name>` from `apps/web`.
 
+## What the AI is told
+
+`voice.ts` has the rules for every AI. Both Claude and Codex keep the instructions a chat began with, so each message brings the
+rules of today: Claude with `--system-prompt-snapshot off`, Codex with `additionalContext`, which it compares and only sends on when
+something changed. Without that, an older chat never hears about what Hewr learned since, or what the person changed in Settings.
+A service that costs money is the person's decision: the card and the message both say what it costs, with an example, what it takes,
+and what is free instead. The words for services Hewr knows come from `GUIDES` for both.
+
 ## What an app uses online
 
 ```
@@ -123,7 +133,8 @@ hewr.json  →  parts.ts: compare with what exists  →  OpenTofu: plan  →  ch
 
 `{ "needs": { "orders": { "type": "database", "label": "Orders" } } }`. Types are `database` (D1), `files` (R2) and
 `queue` (Queues), all in the user's own Cloudflare account. OpenTofu and its Cloudflare plugin are pinned by checksum and
-downloaded on first use to `~/.hewr/tools` (about 75 MB, 325 MB unpacked, shared by every app). Each app's record is in
+downloaded on first use to `~/.hewr/tools` (about 75 MB, 325 MB unpacked, shared by every app). `download.ts` shows how far it
+is, and carries on by itself when nothing arrives for 20 seconds. Each app's record is in
 `~/.hewr/parts/<id>`. Names are fixed per app, so after a crash or a lost record everything is found again by name.
 
 A part that the version online still uses is never removed: that version has to be replaced first.
@@ -137,7 +148,7 @@ WhatsApp, payments, email: `"services": { "whatsapp": { "for": "Tells customers 
   the person into the Worker's own secrets at Cloudflare, which can replace it but not show it. Hewr keeps no copy.
 - **The preview has keys of its own**, if the person wants: on this computer, in `~/.hewr/keys/<app>.json`. `local.mjs` takes them
   out of every error it reports, because those end up in the chat. Without them the app has to say that nothing was sent.
-- **`GUIDES` holds the services Hewr knows**: the steps, the cost, and a check with the service itself before anything is saved.
+- **`GUIDES` holds the services Hewr knows**: the steps, the cost with an example, what to know before deciding, and a check with the service itself before anything is saved.
   For any other, the words come from the AI; the screen says so, and shows no links from it.
 - **Razorpay uses payment links**, and the app asks Razorpay whether one was paid. No signatures, no messages from Razorpay to set up,
   nothing the browser could fake. Test keys are accepted online, and the card says that nobody really pays; real ones are

@@ -39,7 +39,7 @@ export function Needs({ item, latest }: { item: Extract<ChatItem, { kind: "needs
         </p>
       ))}
       {plan && <Review view={view} plan={plan} work={work} />}
-      <Doing work={work} about="parts" />
+      {latest && <Doing work={work} about="parts" />}
       {latest && parts && online && !plan && <ReviewButton view={view} work={work} />}
       {latest && loud && !(online && isPending(view)) && view.site?.state !== "current" && (
         <Button variant="outline" onClick={() => useApp.setState({ page: "online" })}>

@@ -366,7 +366,6 @@ export const run = (options: Run): Stream.Stream<AgentEvent> =>
           approvalPolicy: "on-request",
           approvalsReviewer: "user",
           permissions: "hewr",
-          developerInstructions: [VOICE, HANDS, options.wishes].filter(Boolean).join("\n\n"),
           config: { ...PLAIN, "permissions.hewr": fence(), ...(helpers.length ? { mcp_servers: Object.fromEntries(helpers) } : {}) },
         };
         const opened = yield* ask(options.session ? "thread/resume" : "thread/start", {
@@ -384,7 +383,13 @@ export const run = (options: Run): Stream.Stream<AgentEvent> =>
         if (opened.activePermissionProfile?.id !== "hewr") return fail("This Codex is too old to be kept inside your app. Update it and try again.");
         thread = opened.thread.id as string;
         offer({ t: "session", id: thread });
-        yield* ask("turn/start", { threadId: thread, input: [{ type: "text", text: options.prompt, text_elements: [] }] });
+        yield* ask("turn/start", {
+          threadId: thread,
+          input: [{ type: "text", text: options.prompt, text_elements: [] }],
+          // Given here and not when the chat is opened: Codex keeps what a chat began with, and an older one would never hear what
+          // changed since. This way it compares, and is told again only when something did.
+          additionalContext: { hewr: { kind: "application", value: [VOICE, HANDS, options.wishes].filter(Boolean).join("\n\n") } },
+        });
       }).pipe(Effect.catch((error) => Effect.sync(() => fail(error))));
     }),
   );

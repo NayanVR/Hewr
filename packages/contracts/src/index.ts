@@ -116,6 +116,8 @@ export const ProjectEvent = Union([
   Struct({ t: Literal("item"), item: ChatItem }),
   Struct({ t: Literal("text"), id: Finite, delta: String }),
   Struct({ t: Literal("preview"), preview: PreviewState }),
+  /** The one-time download before anything can go online, in MB. Null when it is over. */
+  Struct({ t: Literal("download"), progress: NullOr(Struct({ done: Finite, total: Finite })) }),
 ]);
 export type ProjectEvent = typeof ProjectEvent.Type;
 
@@ -154,6 +156,10 @@ export const Service = Struct({
   /** What the app does with it. */
   about: String,
   cost: String,
+  /** The company's own page with its prices. */
+  prices: optional(String),
+  /** What to know before deciding to use it: what it takes, how long, and what is free instead. */
+  before: Array(String),
   /** Whether Hewr knows this service. If not, the AI wrote the words, and nobody checked them. */
   known: Boolean,
   steps: Array(Struct({ text: String, link: optional(String) })),

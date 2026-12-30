@@ -32,7 +32,7 @@ export const Services = ({ view, work }: { view: PartsView; work: Work }) => (
 /** The same card for each, whatever it is, on the Online page and in the chat: what it does, how it stands, what to do next. */
 export function ServiceCard({ service, work }: { service: Service; work: Work }) {
   const { id, doing, go } = work;
-  const { key, label, about, cost, online, whose, preview } = service;
+  const { key, label, about, cost, prices, before, online, whose, preview } = service;
   const disconnect = (where: Where) => go("services", "Disconnecting…", api("services.disconnect", { id, service: key, where }));
   const Icon = online === "connected" ? CircleCheck : CircleDashed;
   return (
@@ -46,8 +46,23 @@ export function ServiceCard({ service, work }: { service: Service; work: Work })
           {cost && (
             <p className="text-muted-foreground">
               <span className="font-medium">Cost: </span>
-              {cost}
+              {cost}{" "}
+              {prices && (
+                <a className="underline underline-offset-4" href={prices} target="_blank" rel="noreferrer">
+                  See all prices
+                </a>
+              )}
             </p>
+          )}
+          {online !== "connected" && before.length > 0 && (
+            <div className="mt-2 text-muted-foreground">
+              <p className="font-medium">Good to know first</p>
+              <ul className="list-disc space-y-1 pl-5">
+                {before.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            </div>
           )}
         </div>
         {!doing && (online === "needed" || online === "connected") && (

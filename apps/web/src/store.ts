@@ -11,6 +11,8 @@ export type OpenProject = {
   items: readonly ChatItem[];
   more: boolean;
   preview: PreviewState;
+  /** The one-time download before anything can go online, in MB. */
+  download?: { done: number; total: number } | null;
 };
 
 /** What the open app shows beside the sidebar. */
@@ -86,6 +88,8 @@ export function applyEvent(open: OpenProject | null, event: ProjectEvent): OpenP
       return { ...open, chats: event.chats };
     case "preview":
       return { ...open, preview: event.preview };
+    case "download":
+      return { ...open, download: event.progress };
   }
 }
 
@@ -133,7 +137,7 @@ function follow(id: string) {
       if (ended) return;
       set((s) => ({ open: applyEvent(s.open, event) }));
       // The sidebar draws every app from the list, so the open one is kept up to date there too.
-      if (event.t !== "item" && event.t !== "text" && event.t !== "preview")
+      if (event.t !== "item" && event.t !== "text" && event.t !== "preview" && event.t !== "download")
         set(({ open, projects }) => ({ projects: projects?.map((p) => (p.id === open?.project.id ? { ...p, ...open.project, chats: open.chats } : p)) ?? null }));
     },
     () => {
