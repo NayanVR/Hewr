@@ -208,11 +208,26 @@ A prototype ran the real server code of a tiffin shop's app, unchanged, with 20,
 | Moved to plain Node | Same data, password and sign-in; 0.6 s |
 | Something added there, moved back | Same data |
 
+Then the Keeper alone on a real Cloudflare account, with 5,000 rows, asked from India and answered in Singapore (2026-12-30, one run):
+
+| Tried | Result |
+|---|---|
+| One question to the data, from inside the app | 3 ms, D1 9 ms (slowest 5%: 6 and 13) |
+| What a visitor waits, middle of 25 | 138 ms with the Keeper, with D1 and with neither: the distance decides. Slowest 5%: 260, 219 and 219 |
+| 100 visitors at the same moment | All answered within 1 s |
+| Rehearsal, copy and comparison included | 0.2 to 0.4 s; both harmful updates stopped |
+| Everything deleted, then back in time | All 5,000 rows back in 1.2 s |
+| App taken offline | Data still there |
+| Timer | 1 ms late (Cloudflare's own timers were 17 s late in our earlier test) |
+| New links | "Not found" now and then in the first half minute. Hewr has to wait until a link is steady before it says "online" |
+
 **Not yet known**, in order of what could change the plan:
 
-1. Speed and free limits of the Keeper on a real Cloudflare account. The free plan counts time an object is awake.
+1. How far the free plan goes. It allows 100,000 requests to Keepers a day for all apps together, and every call on a Keeper counts as one. But
+   calls on something the Keeper *hands back* belong to the same request ([prices](https://developers.cloudflare.com/durable-objects/platform/pricing/), note 1).
+   So the app opens one session for each visit and asks everything through it. The prototype doesn't yet; build it that way from the start.
 2. Copying while people keep saving: the prototype paused the whole copy.
-3. Going back in time: Cloudflare's own runtime on a computer can't do it, so it needs the real one.
+3. Going back in time can't be tested on a computer, only at Cloudflare: the tests need a stand-in.
 4. Services that sign what they send (webhooks) need the real key to check it: the Keeper has to do that check.
 5. How the shared Keeper wakes an app at a set time: the app's own address with a secret, most likely.
 6. Very large whole numbers and big files in a copy. The bin.
@@ -224,7 +239,7 @@ Each step is useful by itself, and is done when its test passes.
 | | Step | Done when |
 |---|---|---|
 | 0 | Close today's gaps: refuse an update that removes or renames, until 3 exists | The three gaps have a test each |
-| 1 | Keeper on a real account, with a throwaway app. **Decides whether the rest goes ahead** | Fast enough, and within the free limits |
+| 1 | Keeper on a real account, with a throwaway app | **Passed 2026-12-30** for speed, safety, going back and timers. The free room is still to be measured |
 | 2 | Keeper in the preview and online for new apps; OpenTofu out | First app online without the 73 MB |
 | 3 | The safe update: rehearsal, old version ready, copies | Pulling the plug at every step loses nothing |
 | 4 | Node as a home, and "Take everything with you" | The move there and back runs in the tests |
@@ -232,7 +247,7 @@ Each step is useful by itself, and is done when its test passes.
 | 6 | Free room, bin, live updates, home-screen apps | |
 | 7 | Hewr's hosting, teams | The business plan says when |
 
-If step 1 fails, the plan holds with one change: the Keeper becomes a Worker in front of D1. Then the limit of 10 databases and the export pause stay.
+If the free room turns out too small, the way back is the Keeper as a Worker in front of D1. Then the limit of 10 databases and the export pause stay.
 
 ## Sources
 
