@@ -44,8 +44,10 @@ It runs on Cloudflare Workers, in the person's own account, and the preview runs
 - Types: \`pnpm add -D @cloudflare/workers-types\`, then \`import type { D1Database } from "@cloudflare/workers-types"\`. Have
   \`"server"\` in \`include\` in tsconfig.json, so that the check covers it.
 - Tables are made in \`server/migrations/<key>/0001_create_orders.sql\`, then 0002 and so on. Hewr runs each file once, in
-  order, here and online. Never change or remove one from an earlier message: add the next. No BEGIN or COMMIT. Avoid
-  steps that remove or overwrite information; if one is needed, tell the person what would be lost.
+  order, here and online. Never change or remove one from an earlier message: add the next. No BEGIN or COMMIT.
+- Steps only add: a new table, or a new column that may be empty or has a default. Once the app is online, Hewr refuses a version whose
+  steps drop, delete, rename, update or replace anything, because people's information is in there. Leave what is no longer used where it is,
+  and let the server read old rows that lack the new. If Hewr refused a step, it never ran online: rewrite that file so it only adds.
 - Once online, anyone can call \`/api/\`. Check every input on the server, always use \`.bind()\` for values, and never send
   back what a visitor should not see. If anything is private or only some people may change it, build sign-in first:
   passwords hashed with PBKDF2 through \`crypto.subtle\` with a salt each, random session tokens of which the database only

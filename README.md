@@ -213,8 +213,9 @@ API directly, because an app changes often and OpenTofu would add seconds and a 
   10 ms (error 1102). Checking a password takes about 23 ms there. Measured 2026-12-28: at 8 sign-ins a second it went well
   for 400, then about one in five failed. The preview doesn't enforce this. More than 100,000 PBKDF2 rounds is always refused.
 - **Databases move by steps**, `server/migrations/<key>/0001_name.sql`. Each runs once, whole or not at all, noted in the
-  database's own `_hewr_steps`. One that was rewritten after it ran stops publishing; one that could lose something is
-  marked as dangerous in the plan.
+  database's own `_hewr_steps`. One that was rewritten after it ran stops publishing, and so does one that
+  could remove, rename or overwrite something once the app is online (`isRisky`). Files are sent before a database is touched,
+  so a bad connection never leaves the old app on changed tables.
 
 `server.test.ts` and `chats.test.ts` run whole sessions over RPC with the stand-in Claude, Codex and Vite from `fake.ts`. `codex.test.ts`
 runs the real Codex, if there is one, against the pretend OpenAI in `codex.fake.ts`. `parts.test.ts`

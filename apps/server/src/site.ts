@@ -102,9 +102,10 @@ export type Ready = {
 };
 const output = (project: Target) => join(folder(project), "build");
 
-// "ON DELETE CASCADE" describes a link between tables; on its own it removes nothing.
-const RISKY = /\b(drop|delete|truncate|update|replace)\b/i;
-export const isRisky = ({ sql }: Step) => RISKY.test(sql.replace(/\bon\s+(delete|update)\b/gi, ""));
+/** Whether a step could remove, rename or overwrite what is saved. Texts, names and comments don't count, and "ON DELETE CASCADE" describes a link between tables. */
+const RISKY = /\b(drop|delete|truncate|update|replace|rename)\b/i;
+const ASIDE = /'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\/\*[\s\S]*?\*\/|\bon\s+(?:delete|update)\b/gi;
+export const isRisky = ({ sql }: Step) => RISKY.test(sql.replace(ASIDE, " "));
 
 /** Build the app as it is now, away from everything else, and see what its databases still need. Changes nothing online. */
 export const prepare = Effect.fnUntraced(function* (project: Target, connection: Connection, cloud: Map<string, string>, online: Online | null) {
@@ -143,17 +144,15 @@ export const prepare = Effect.fnUntraced(function* (project: Target, connection:
         );
       }
       if (!pending.length) continue;
+      const risky = done.length > 0 && pending.find(isRisky);
+      if (risky) {
+        return yield* new Problem(
+          `This version would change or remove what people have already saved in ${name}, so Hewr didn’t put it online. Your app online stays as it was. Ask in the chat to keep everything that’s saved and only add to it.`,
+          `${risky.name} in server/migrations/${keyOf(id)}`,
+        );
+      }
       steps.push({ id, cloudId, pending });
-      const danger = done.length > 0 && pending.some(isRisky);
-      changes.push({
-        id: `steps.${id}`,
-        title: danger ? `Change what is saved in ${name}` : `Get ${name} ready`,
-        effect: danger
-          ? "This may change or remove information people have already saved, and Hewr can’t undo that. Ask in the chat what it does before you go on."
-          : "Makes room for what your app saves. Everything already in it stays.",
-        cost: "No change in cost.",
-        danger,
-      });
+      changes.push({ id: `steps.${id}`, title: `Get ${name} ready`, effect: "Makes room for what your app saves. Everything already in it stays.", cost: "No change in cost.", danger: false });
     }
 
     // Last, because it takes the longest.
@@ -231,8 +230,9 @@ const NO_ROOM = "Your app is online, but it can’t do things by itself yet. A f
 const slug = (name: string) => name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-+|-+$/g, "") || "app";
 
 /**
- * Databases first, then the app, so the new version never runs on the old tables. Each step is safe to repeat: cut off
- * anywhere, doing it again finishes the job.
+ * The files are sent first, because that is what a bad connection cuts off. Then the databases, then the app, so the new version
+ * never runs on the old tables. The steps only add, so until then the old version keeps working on the new ones. Each step is safe
+ * to repeat: cut off anywhere, doing it again finishes the job.
  */
 export const release = Effect.fnUntraced(function* (project: Target, connection: Connection, ready: Ready, cloud: Map<string, string>) {
   const all = yield* cloudflare.scripts(connection);
@@ -246,7 +246,7 @@ export const release = Effect.fnUntraced(function* (project: Target, connection:
 
   // Before anything is there, so that an app cut off halfway is not taken for one that never went online.
   if (!recorded(project)) note(project, { account: connection.account, url: null, sha: null, at: Date.now() });
-  const files = yield* filesIn(join(output(project), "site"));
+  const jwt = yield* cloudflare.sendFiles(connection, script, yield* filesIn(join(output(project), "site")));
   for (const { id, cloudId, pending } of ready.steps) {
     yield* cloudflare.query(connection, cloudId, STEPS_TABLE);
     for (const step of pending) {
@@ -258,7 +258,6 @@ export const release = Effect.fnUntraced(function* (project: Target, connection:
 
   const server = join(output(project), "server.js");
   const code = existsSync(server) ? readFileSync(server, "utf8") : null;
-  const jwt = yield* cloudflare.sendFiles(connection, script, files);
   const handlers = yield* cloudflare.putScript(
     connection,
     script,

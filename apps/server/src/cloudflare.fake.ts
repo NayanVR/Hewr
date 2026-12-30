@@ -42,6 +42,8 @@ export async function fakeCloudflare(port = 0) {
     onCreated: null as (() => Promise<void> | void) | null,
     /** Answer every request with this error instead. */
     failWith: null as { status: number; code: number; message: string } | null,
+    /** Answer requests to these paths with an error. */
+    refuse: null as RegExp | null,
     /** Names left out of lists although they exist, as if an answer came back incomplete. */
     hidden: new Set<string>(),
     close: () => {
@@ -84,6 +86,7 @@ export async function fakeCloudflare(port = 0) {
     const bearer = request.headers.authorization?.slice(7) ?? "";
     if (bearer.startsWith("signed.in-") && bearer !== fake.signedIn.access) return fail(401, 10000, "Authentication error");
     if (fake.failWith) return fail(fake.failWith.status, fake.failWith.code, fake.failWith.message);
+    if (fake.refuse?.test(url.pathname)) return fail(500, 1, "gone");
     if (url.pathname === "/accounts") return ok([{ id: fake.account, name: "My shop" }]);
     const path = url.pathname.replace(`/accounts/${fake.account}`, "");
     if (path === "/workers/scripts") return ok([...scripts.values()].map(({ id, tags, modified_on }) => ({ id, tags, modified_on })));

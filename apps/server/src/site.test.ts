@@ -162,17 +162,28 @@ test("apps", { concurrency: true }, (t) => Promise.all([
     assert.equal(fake.consumers.get(queue)!.length, 1);
     db.exec("INSERT INTO orders (item) VALUES ('cake')");
   
-    // A step that could lose something is pointed out; one that fails changes nothing, online or in the database.
-    await a.change("Drop", { [`${STEPS}/0002_drop.sql`]: "DROP TABLE orders; INSERT INTO nowhere VALUES (1);" });
-    const risky = await a.plan();
-    assert.equal(risky.changes.find((c) => c.danger)?.title, "Change what is saved in Shop orders");
+    // A step that could lose something is refused before anything happens; one that fails changes nothing, online or in the database.
     const before = a.script();
-    assert.match((await run(parts.apply(a.project, risky.id))).problem!.text, /stays as it was/);
+    for (const sql of ["DROP TABLE orders", "ALTER TABLE orders RENAME COLUMN item TO cake"]) {
+      await a.change("Drop", { [`${STEPS}/0002_drop.sql`]: sql });
+      assert.match((await run(parts.planSite(a.project, false))).problem!.text, /already saved in Shop orders/);
+    }
+    await a.change("Fails", { [`${STEPS}/0002_drop.sql`]: "ALTER TABLE orders ADD COLUMN lost TEXT; INSERT INTO nowhere VALUES (1);" });
+    assert.match((await run(parts.apply(a.project, (await a.plan()).id))).problem!.text, /stays as it was/);
     assert.equal(a.script(), before);
-    assert.equal(db.prepare("SELECT count(*) n FROM orders").get()!.n, 1);
+    assert.deepEqual({ ...db.prepare("SELECT * FROM orders").get() }, { id: 1, item: "cake", seen: null });
+  
+    // Files that don't arrive: nothing has been done to the database yet.
+    await a.change("Cut off", { [`${STEPS}/0002_drop.sql`]: "ALTER TABLE orders ADD COLUMN note TEXT", "public/new.txt": randomUUID() });
+    const cutOff = await a.plan();
+    fake.refuse = new RegExp(`${before!.id}/assets-upload-session$`);
+    const unsent = await run(parts.apply(a.project, cutOff.id));
+    fake.refuse = null;
+    assert.ok(unsent.problem);
+    assert.equal(a.script(), before);
+    assert.ok(!("note" in db.prepare("SELECT * FROM orders").get()!));
   
     // Repaired, it goes through, and is not done twice.
-    await a.change("Note", { [`${STEPS}/0002_drop.sql`]: "ALTER TABLE orders ADD COLUMN note TEXT" });
     await a.publish();
     assert.equal((await a.plan()).changes.length, 1);
     await a.change("Rewrite", { [`${STEPS}/0001_orders.sql`]: `${FIRST}!` });
@@ -413,7 +424,7 @@ test("an app that doesn't build leaves what is online alone, and cut-off publish
 
 test("only what can lose something counts as risky", () => {
   const risky = (sql: string) => site.isRisky({ name: "", hash: "", sql });
-  for (const sql of ["DROP TABLE a", "delete from a", "UPDATE a SET b = 1", "INSERT OR REPLACE INTO a VALUES (1)", "ALTER TABLE a DROP COLUMN b"]) assert.ok(risky(sql), sql);
-  for (const sql of ["CREATE TABLE a (b REFERENCES c ON DELETE CASCADE ON UPDATE SET NULL)", "ALTER TABLE a ADD COLUMN b", "INSERT INTO a VALUES (1)"]) assert.ok(!risky(sql), sql);
+  for (const sql of ["DROP TABLE a", "delete from a", "UPDATE a SET b = 1", "INSERT OR REPLACE INTO a VALUES (1)", "ALTER TABLE a DROP COLUMN b", "alter table a rename to b", "ALTER TABLE a RENAME COLUMN b TO c"]) assert.ok(risky(sql), sql);
+  for (const sql of ["CREATE TABLE a (b REFERENCES c ON DELETE CASCADE ON UPDATE SET NULL)", "ALTER TABLE a ADD COLUMN b", "INSERT INTO a VALUES (1)", "INSERT INTO a VALUES ('Please update it''s address') -- replace later"]) assert.ok(!risky(sql), sql);
 });
 

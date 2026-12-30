@@ -57,10 +57,9 @@ function Loud({ change: { id, name, change }, view, work, online }: { change: Ne
       <div className="flex items-start gap-3">
         <TriangleAlert size={16} aria-hidden className="mt-0.5 shrink-0 text-destructive" />
         <div>
-          <h3 className="font-medium">{name}: saved information may change</h3>
+          <h3 className="font-medium">{name}: this could lose what people saved</h3>
           <p className="text-muted-foreground">
-            This could change or remove what people have already saved. Nothing has happened to your app online, and nothing will until you update it and say yes. Ask here what it does
-            before you do.
+            It works in the preview, but Hewr won’t put it online like this. Your app online stays as it was, with everything in it. Ask here to keep what’s saved and only add to it.
           </p>
         </div>
       </div>

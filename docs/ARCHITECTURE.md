@@ -238,7 +238,7 @@ Each step is useful by itself, and is done when its test passes.
 
 | | Step | Done when |
 |---|---|---|
-| 0 | Close today's gaps: refuse an update that removes or renames, until 3 exists | The three gaps have a test each |
+| 0 | Close today's gaps: refuse an update that removes or renames, until 3 exists | **Done 2026-12-30** |
 | 1 | Keeper on a real account, with a throwaway app | **Passed 2026-12-30** for speed, safety, going back and timers. The free room is still to be measured |
 | 2 | Keeper in the preview and online for new apps; OpenTofu out | First app online without the 73 MB |
 | 3 | The safe update: rehearsal, old version ready, copies | Pulling the plug at every step loses nothing |
