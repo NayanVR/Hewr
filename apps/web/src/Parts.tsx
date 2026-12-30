@@ -25,7 +25,7 @@ const STATE: Record<Part["state"], string> = {
 const FREE = new Set<Part["state"]>(["unused", "leaving", "resting"]);
 export const isMissing = (part: Part) => part.state === "missing";
 export const needsAttention = (view: PartsView | null) =>
-  !!view && (view.problem !== null || view.parts.some(isMissing) || view.services.some((service) => service.online === "needed") || view.schedules.some(hasFailed));
+  !!view && (view.problem !== null || view.address?.state === "lost" || view.parts.some(isMissing) || view.services.some((service) => service.online === "needed") || view.schedules.some(hasFailed));
 
 /** Cloudflare's own page for making a key, already filled in with only what Hewr needs. */
 const KEY_PAGE = `https://dash.cloudflare.com/profile/api-tokens?${new URLSearchParams({
@@ -61,6 +61,24 @@ export const Doing = ({ work, about }: { work: Work; about: About }) =>
       {work.doing.label}
     </p>
   );
+
+export const SIGNING_IN = "Waiting for you to finish on Cloudflare’s page in your browser…";
+/** While Cloudflare's page is open in the browser. */
+export const SigningIn = ({ id }: { id: string }) => (
+  <div className="space-y-3">
+    <p role="status" className="working">
+      {SIGNING_IN}
+    </p>
+    <div className="flex gap-2">
+      <a className={cn(buttonVariants({ variant: "outline" }))} href="http://localhost:8976/" target="_blank" rel="noreferrer">
+        Open the page again
+      </a>
+      <Button type="button" variant="ghost" onClick={() => void attempt(api("parts.disconnect", { id }))}>
+        Cancel
+      </Button>
+    </div>
+  </div>
+);
 
 /** Only said when there is something to say about it. */
 const SAME = /^(No change|Nothing more)/;

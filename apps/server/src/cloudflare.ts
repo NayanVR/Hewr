@@ -14,13 +14,19 @@ const Connection = Schema.Struct({
   /** Only after signing in: what gets the next token, and when this one stops working. A key has neither. */
   refresh: Schema.optionalKey(Schema.String),
   expires: Schema.optionalKey(Schema.Number),
+  /** Whether it was also allowed to look after domains. Only asked for when someone brings one. */
+  domains: Schema.optionalKey(Schema.Boolean),
 });
 export type Connection = typeof Connection.Type;
 /** Tests point this at a fake. */
 export const apiUrl = process.env.HEWR_CLOUDFLARE_URL ?? "https://api.cloudflare.com/client/v4";
 export const loginUrl = process.env.HEWR_CLOUDFLARE_URL ? `${process.env.HEWR_CLOUDFLARE_URL}/oauth2` : "https://dash.cloudflare.com/oauth2";
+/** Says what the internet knows about a name, unlike a computer's own, which may remember yesterday. */
+export const dnsUrl = process.env.HEWR_CLOUDFLARE_URL ? `${process.env.HEWR_CLOUDFLARE_URL}/dns-query` : "https://cloudflare-dns.com/dns-query";
+/** The official list of who keeps the public register of each kind of domain. That register says who sold one. */
+export const registersUrl = process.env.HEWR_CLOUDFLARE_URL ? `${process.env.HEWR_CLOUDFLARE_URL}/registers` : "https://data.iana.org/rdap/dns.json";
 /** Where an app or the Keeper answers. Only tests have it somewhere else than its address says. */
-export const reach = (url: string) => (process.env.HEWR_CLOUDFLARE_URL ? url.replace(/^https:\/\/([^.]+)\.[^/]+/, `${apiUrl}/live/$1`) : url);
+export const reach = (url: string) => (process.env.HEWR_CLOUDFLARE_URL ? url.replace(/^https:\/\/([^/]+)/, (_, host: string) => `${apiUrl}/live/${host.replace(/\.[^.]+\.workers\.dev$/, "")}`) : url);
 /** Between two tries at something that takes Cloudflare a moment. */
 export const PACE = process.env.HEWR_CLOUDFLARE_URL ? 10 : 1_500;
 /** Hewr as Cloudflare knows it. Not a secret: a desktop app can't keep one, so none was made. */
@@ -48,7 +54,7 @@ export function disconnect() {
   if (refresh) send("/revoke", { token: refresh, token_type_hint: "refresh_token" }).catch(() => {});
 }
 
-type Renewal = { refresh?: string; expires?: number };
+type Renewal = { refresh?: string; expires?: number; domains?: boolean };
 /** Trades a one-time code, or what is left of the last sign-in, for a token. */
 export async function tokens(fields: Record<string, string>): Promise<Renewal & { token: string }> {
   const failed = "Cloudflare couldn’t connect Hewr.";
@@ -275,3 +281,52 @@ export const deliver = Effect.fnUntraced(function* (to: Connection, queue: strin
   if (wanted && !ours.length) yield* inAccount(to, path, { method: "POST", body: { type: "worker", script_name: script } });
   if (!wanted) for (const { consumer_id } of ours) yield* inAccount(to, `${path}/${consumer_id}`, { method: "DELETE" });
 });
+
+/* ---------- domains of the user's own ---------- */
+
+export type Zone = { id: string; name: string; status: string; servers: string[]; registrar: string | null };
+const zoneOf = (z: any): Zone => ({ id: String(z.id), name: String(z.name), status: String(z.status), servers: z.name_servers ?? [], registrar: z.original_registrar ?? null });
+const inZone = ({ token }: Connection, zone: string, path: string, how?: Ask) => Effect.map(ask(token, `/zones/${zone}/dns_records${path}`, how), ({ result }) => result);
+
+/** The domains this account looks after. */
+export const zones = Effect.fnUntraced(function* ({ token, account }: Connection) {
+  const all: Zone[] = [];
+  for (let page = 1; ; page++) {
+    const { result } = yield* get(token, `/zones?account.id=${account}&per_page=50&page=${page}`);
+    if (!Array.isArray(result)) return yield* new Problem(ODD, "/zones: no list");
+    all.push(...result.map(zoneOf));
+    if (result.length < 50) return all;
+  }
+});
+export const addZone = ({ token, account }: Connection, name: string) =>
+  Effect.map(ask(token, "/zones", { method: "POST", body: { name, account: { id: account }, type: "full" }, seconds: 60 }), ({ result }) => zoneOf(result));
+
+/** One line of what a domain says about itself: where its website is, who takes its email. */
+export type Setting = { id?: string; type: string; name: string; content: string; priority?: number; proxied?: boolean };
+export const settings = Effect.fnUntraced(function* (to: Connection, zone: string) {
+  const all: Setting[] = [];
+  for (let page = 1; ; page++) {
+    const some = yield* inZone(to, zone, `?per_page=100&page=${page}`);
+    if (!Array.isArray(some)) return yield* new Problem(ODD, "/dns_records: no list");
+    all.push(...some.map(({ id, type, name, content, priority, proxied }): Setting => ({ id, type, name, content, proxied: !!proxied, ...(typeof priority === "number" ? { priority } : {}) })));
+    if (some.length < 100) return all;
+  }
+});
+export const addSetting = (to: Connection, zone: string, { type, name, content, priority, proxied = false }: Setting) =>
+  inZone(to, zone, "", { method: "POST", body: { type, name, content, ttl: 1, ...(priority === undefined ? {} : { priority }), ...(/^(A|AAAA|CNAME)$/.test(type) ? { proxied } : {}) } });
+export const removeSetting = (to: Connection, zone: string, id: string) => inZone(to, zone, `/${id}`, { method: "DELETE" });
+/** Straight to where it leads, not through Cloudflare. */
+export const direct = (to: Connection, zone: string, id: string) => inZone(to, zone, `/${id}`, { method: "PATCH", body: { proxied: false } });
+/** Lets Cloudflare look for what the domain has now, and add it. */
+export const searchSettings = (to: Connection, zone: string) => inZone(to, zone, "/scan", { method: "POST", body: {}, seconds: 60 });
+
+export type Attached = { id: string; hostname: string; service: string };
+/** Which app answers at which address. */
+export const attached = Effect.fnUntraced(function* (to: Connection) {
+  const all = yield* inAccount(to, "/workers/domains");
+  if (!Array.isArray(all)) return yield* new Problem(ODD, "/workers/domains: no list");
+  return all.map((one): Attached => ({ id: String(one.id), hostname: String(one.hostname), service: String(one.service) }));
+});
+export const attach = (to: Connection, { hostname, service, zone, domain }: { hostname: string; service: string; zone: string; domain: string }) =>
+  inAccount(to, "/workers/domains", { method: "PUT", body: { hostname, service, zone_id: zone, zone_name: domain, enabled: true, previews_enabled: false }, seconds: 60 });
+export const detach = (to: Connection, id: string) => inAccount(to, `/workers/domains/${id}`, { method: "DELETE" });
