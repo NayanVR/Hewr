@@ -226,6 +226,8 @@ has room for 100 Workers. An app reaches only its own objects: its name comes wi
 - Everything the Keeper can be asked may be asked twice, so an answer that got lost is simply asked for again.
 - All that an app asks a database during one visit goes through one session, which Cloudflare counts as one request.
 - In a new Cloudflare account the first address can take ten minutes to work. `ensure` waits for it.
+- Tried on a real account 2026-12-30, all of it: online in 39 seconds, usage counts, a key the app never saw, a risky update, going back
+  and forward, a version that doesn't start, one that would lose something, and a timer.
 
 ### Connecting Cloudflare
 
@@ -325,8 +327,7 @@ A preview nobody is looking at stops after a minute, and at most two run at once
 
 ## Not built yet
 
-1. The finished Keeper online, and connecting with a key, on a real Cloudflare account: so far a first version of it and a
-   simple app have been there. The first link took about 10 minutes to open, while Cloudflare made its certificate
+1. Connecting with a key instead of signing in, on a real Cloudflare account
 2. An address of the user's own (a custom domain). WhatsApp and Razorpay with real accounts: so far only against stand-ins
 3. Pasting pictures into the chat
 4. Signing, notarising, updates on the Mac, an app icon

@@ -9,6 +9,8 @@ export class Problem extends Data.TaggedError("Problem")<{ message: string; deta
 }
 
 const KNOWN: [RegExp, string][] = [
+  // First, because the app's own error is in it, which may say anything.
+  [/\b10021\b/, "This version of your app doesn’t start, so Hewr didn’t put it online. What people saved is safe. Ask in the chat to have it fixed, then try again."],
   [/state lock/i, "An earlier change is still finishing. Try again in a minute."],
   [/\b10042\b|enable R2/i, "Cloudflare needs you to switch on file storage (R2) in your account first. It asks for a card, even while it’s free."],
   [/authentication error|invalid api token|unauthorized|forbidden|\b(9109|10000|10001)\b/i, "Cloudflare didn’t let Hewr in. If it worked before, choose Disconnect and connect again."],
