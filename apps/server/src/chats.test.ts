@@ -198,7 +198,7 @@ test("a message that changes what the app needs leaves a card in its own chat, a
   assert.equal(cards(one).length, 1);
 
   // Steps only matter once people's information is online.
-  const step = (name: string, sql: string) => `-- ${sql.replaceAll("\n", " ")} file:server/migrations/orders/${name}`;
+  const step = (name: string, sql: string) => `${sql}; -- file:server/migrations/orders/${name}`;
   await send(first, step("0001_a.sql", "CREATE TABLE a (b)"));
   await done(one, "version", 3);
   assert.equal(cards(one).length, 1);
