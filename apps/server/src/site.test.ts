@@ -502,6 +502,106 @@ test("in the preview, it does what it would do by itself when asked", async () =
   closePreview(a.project.id);
 });
 
+test("a domain bought elsewhere: email comes along, nothing changes until the user has moved it, and there is a way back", async () => {
+  const a = await app({});
+  await a.publish();
+  const main = "asha-repairs.co.in";
+  Object.assign(fake.dns, {
+    "co.in NS": ["ns1.registry.in."],
+    [`${main} NS`]: ["ns1.dns-parking.com.", "ns2.dns-parking.com."],
+    [`${main} A`]: ["192.0.2.7"],
+    [`${main} MX`]: ["10 mx1.hostinger.com.", "20 mx2.hostinger.com."],
+    [`${main} TXT`]: ['"v=spf1 include:_spf.mail.hostinger.com ~all"'],
+    [`${main} DS`]: ["2371 13 2 ABCD"],
+    [`www.${main} CNAME`]: [`${main}.`],
+    [`hostingermail-a._domainkey.${main} CNAME`]: ["hostingermail-a.dkim.mail.hostinger.com."],
+  });
+  // Allowed only by someone who brings a domain.
+  assert.match((await run(parts.planAddress(a.project, main))).problem!.text, /permission/);
+  const file = join(data, "cloudflare.json");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), domains: true }));
+  assert.match((await run(parts.planAddress(a.project, "not a domain"))).problem!.text, /doesn’t look like/);
+  assert.match((await run(parts.planAddress(a.project, "nobody-has-this.com"))).problem!.text, /can’t find/);
+
+  const { plan } = await run(parts.planAddress(a.project, `https://www.${main}/shop`));
+  assert.deepEqual(plan!.changes.map(({ id, danger }) => [id, danger]), [["address", false], ["settings", false], ["replace", true]]);
+  assert.match(plan!.changes[1]!.effect, /email at Hostinger.*two lines at Hostinger/);
+  // Bought at one, hosted at another: the register knows.
+  fake.sold[main] = "GoDaddy.com, LLC";
+  assert.match((await run(parts.planAddress(a.project, main))).plan!.changes[1]!.effect, /email at Hostinger.*two lines at GoDaddy/);
+  fake.sold[main] = "NameCheap, Inc.";
+  assert.match((await run(parts.planAddress(a.project, main))).plan!.changes[1]!.effect, /two lines at NameCheap,/);
+  assert.equal(fake.zones.size, 0); // Only looked.
+
+  const agreed = await run(parts.planAddress(a.project, main));
+  const waiting = await run(parts.apply(a.project, agreed.plan!.id));
+  assert.equal(waiting.problem, null);
+  const zone = [...fake.zones.values()][0]!;
+  assert.equal(zone.name, main);
+  const lines = () => zone.records.map(({ type, name, content }) => `${type} ${name.replace(main, "@")} ${content}`).sort();
+  const before = lines();
+  assert.deepEqual(before, ["A @ 192.0.2.7", "CNAME hostingermail-a._domainkey.@ hostingermail-a.dkim.mail.hostinger.com", "CNAME www.@ asha-repairs.co.in", "MX @ mx1.hostinger.com", "MX @ mx2.hostinger.com", 'TXT @ "v=spf1 include:_spf.mail.hostinger.com ~all"']);
+  assert.ok(zone.records.every(({ proxied }) => !proxied));
+  assert.deepEqual([waiting.address!.state, waiting.address!.name, waiting.address!.seller!.name, waiting.address!.seller!.steps.length, waiting.address!.secured, waiting.address!.arrived], ["waiting", main, "NameCheap", 3, true, false]);
+  assert.match(waiting.site!.url!, /workers\.dev$/);
+
+  // Seen, but Cloudflare isn't ready. Then it is, and the app takes over.
+  fake.dns[`${main} NS`] = zone.name_servers.map((name) => `${name}.`);
+  assert.deepEqual((({ address }) => [address!.state, address!.arrived])(await run(parts.checkAddress(a.project))), ["waiting", true]);
+  assert.equal(fake.domains.length, 0);
+  zone.status = "active";
+  const there = await run(parts.checkAddress(a.project));
+  assert.deepEqual([there.problem, there.address!.state, there.site!.url], [null, "online", `https://${main}`]);
+  assert.deepEqual(fake.domains.map(({ hostname }) => hostname), [main, `www.${main}`]);
+  assert.deepEqual(lines(), before.filter((line) => !/^(A @|CNAME www)/.test(line)));
+
+  // Another app can't take it.
+  const b = await app({});
+  await b.publish();
+  assert.match((await run(parts.planAddress(b.project, main))).problem!.text, /already uses/);
+
+  // Offline and back, it has its address again.
+  await a.publish(true);
+  assert.equal(fake.domains.length, 0);
+  assert.equal((await run(parts.status(a.project))).address!.state, "resting");
+  assert.equal((await a.publish()).site!.url, `https://${main}`);
+
+  // Removed outside Hewr is noticed. Leaving puts back what was there, and the domain itself stays.
+  const kept = fake.domains;
+  fake.domains = [];
+  assert.equal((await run(parts.status(a.project))).address!.state, "lost");
+  fake.domains = kept;
+  const left = await run(parts.leaveAddress(a.project));
+  assert.deepEqual([left.problem, left.address], [null, null]);
+  assert.match(left.site!.url!, /workers\.dev$/);
+  assert.deepEqual(lines(), before);
+  assert.equal(fake.zones.size, 1);
+});
+
+test("a domain whose settings can't all be read is left alone, and a refused address gets its website back", async () => {
+  const a = await app({});
+  await a.publish();
+  Object.assign(fake.dns, { "mine.example NS": ["ns01.domaincontrol.com."], "app.mine.example A": ["192.0.2.9"] });
+  const { fetch: real } = globalThis;
+  globalThis.fetch = (async (input: string, init?: RequestInit) =>
+    String(input).includes("/dns-query") && String(input).includes("type=MX") ? Response.json({ Status: 2 }) : real(input, init)) as typeof fetch;
+  const failed = await run(parts.planAddress(a.project, "app.mine.example")).finally(() => (globalThis.fetch = real));
+  assert.match(failed.problem!.text, /changed nothing/);
+
+  // Already looked after by this account: nothing to do elsewhere.
+  const record = { id: "old", type: "A", name: "app.mine.example", content: "192.0.2.9", proxied: true };
+  fake.zones.set("z", { id: "z", name: "mine.example", status: "active", name_servers: [], original_registrar: "GoDaddy.com, LLC", records: [record] });
+  const { plan } = await run(parts.planAddress(a.project, "app.mine.example"));
+  assert.deepEqual(plan!.changes.map(({ id }) => id), ["address", "replace"]);
+  globalThis.fetch = (async (input: string, init?: RequestInit) =>
+    init?.method === "PUT" && String(input).endsWith("/workers/domains") ? Response.json({ success: false, errors: [{ code: 1, message: "no" }] }, { status: 500 }) : real(input, init)) as typeof fetch;
+  const refused = await run(parts.apply(a.project, plan!.id)).finally(() => (globalThis.fetch = real));
+  assert.ok(refused.problem);
+  assert.deepEqual(fake.zones.get("z")!.records.map(({ content, proxied }) => [content, proxied]), [["192.0.2.9", true]]);
+  // Trying again is enough.
+  assert.equal((await run(parts.checkAddress(a.project))).site!.url, "https://app.mine.example");
+});
+
 test("an app that doesn't build leaves what is online alone, and cut-off publishing is noticed", async () => {
   const a = await app({});
   await a.change("Broken", { "src/App.tsx": "export default (" });

@@ -29,6 +29,13 @@ export async function fakeCloudflare(port = 0) {
     files,
     consumers,
     kept,
+    /** Domains in the account, what each says about itself, and which app answers where. */
+    zones: new Map<string, { id: string; name: string; status: string; name_servers: string[]; original_registrar: string | null; records: any[] }>(),
+    domains: [] as { id: string; hostname: string; service: string; zone_id: string }[],
+    /** What the internet says about a name, by "name TYPE". */
+    dns: {} as Record<string, string[]>,
+    /** Who sold a domain. */
+    sold: {} as Record<string, string>,
     subdomain: null as string | null,
     /** Free accounts have five for all apps together. */
     timersLeft: 5,
@@ -119,7 +126,7 @@ export async function fakeCloudflare(port = 0) {
     }
     const live = /^\/live\/([^/]+)(\/.*)?$/.exec(url.pathname + url.search);
     if (live) {
-      const script = scripts.get(live[1]!);
+      const script = scripts.get(live[1]!) ?? scripts.get(fake.domains.find(({ hostname }) => hostname === live[1])?.service ?? "");
       const path = live[2] ?? "/";
       if (!script?.public || fake.blinks-- > 0) return void response.writeHead(404).end("<h1>There is nothing here yet</h1>");
       if (fake.ill && script.code?.includes(fake.ill)) return void response.writeHead(500).end("error code: 1101");
@@ -131,12 +138,62 @@ export async function fakeCloudflare(port = 0) {
         .catch((error) => new Response(`error code: 1101\n${error.stack}`, { status: 500 }));
       return void response.writeHead(given.status, Object.fromEntries(given.headers)).end(Buffer.from(await given.arrayBuffer()));
     }
+    if (url.pathname === "/registers") return answer(200, { services: [[["com", "in"], [`${fake.url}/register/`]]] });
+    if (url.pathname.startsWith("/register/")) {
+      const company = fake.sold[url.pathname.split("/")[3]!];
+      return company ? answer(200, { entities: [{ roles: ["abuse"] }, { roles: ["registrar"], vcardArray: ["vcard", [["version", {}, "text", "4.0"], ["fn", {}, "text", company]]] }] }) : answer(404, {});
+    }
+    if (url.pathname === "/dns-query") {
+      const { name = "", type = "" } = Object.fromEntries(url.searchParams);
+      const number = { A: 1, NS: 2, CNAME: 5, MX: 15, TXT: 16, AAAA: 28, DS: 43 } as Record<string, number>;
+      const found = ["CNAME", type].flatMap((kind) => (fake.dns[`${name} ${kind}`] ?? []).map((data) => ({ name, type: number[kind], data })));
+      return answer(200, { Status: 0, Answer: found });
+    }
     const bearer = request.headers.authorization?.slice(7) ?? "";
     if (bearer.startsWith("signed.in-") && bearer !== fake.signedIn.access) return fail(401, 10000, "Authentication error");
     if (fake.failWith) return fail(fake.failWith.status, fake.failWith.code, fake.failWith.message);
     if (fake.refuse?.test(url.pathname)) return fail(500, 1, "gone");
     if (url.pathname === "/accounts") return ok([{ id: fake.account, name: "My shop" }]);
+    if (url.pathname === "/zones") {
+      if (request.method !== "POST") return ok([...fake.zones.values()].map(({ records: _, ...zone }) => zone));
+      const { name } = JSON.parse(raw);
+      const zone = { id: randomUUID().replaceAll("-", ""), name, status: "pending", name_servers: ["ada.ns.cloudflare.com", "bob.ns.cloudflare.com"], original_registrar: null, records: [] };
+      fake.zones.set(zone.id, zone);
+      return ok(zone);
+    }
+    const record = /^\/zones\/([^/]+)\/dns_records(?:\/([^/]+))?$/.exec(url.pathname);
+    if (record) {
+      const zone = fake.zones.get(record[1]!);
+      if (!zone) return fail(404, 7003, "No route");
+      // Like the real one, its search finds some, and sends visitors through Cloudflare.
+      if (record[2] === "scan") {
+        for (const content of fake.dns[`${zone.name} A`] ?? []) zone.records.push({ id: randomUUID(), type: "A", name: zone.name, content, proxied: true });
+        return ok({ recs_added: zone.records.length });
+      }
+      if (request.method === "POST") {
+        const sent = JSON.parse(raw);
+        if (zone.records.some((one) => one.name === sent.name && (one.type === "CNAME" || sent.type === "CNAME"))) return fail(400, 81053, "A record with that host already exists.");
+        zone.records.push({ id: randomUUID(), ...sent });
+      }
+      if (request.method === "PATCH") Object.assign(zone.records.find(({ id }) => id === record[2]), JSON.parse(raw));
+      if (request.method === "DELETE") zone.records = zone.records.filter(({ id }) => id !== record[2]);
+      return ok(record[2] || request.method === "POST" ? {} : zone.records);
+    }
     const path = url.pathname.replace(`/accounts/${fake.account}`, "");
+    if (path === "/workers/domains") {
+      if (request.method !== "PUT") return ok(fake.domains);
+      const { hostname, service, zone_id } = JSON.parse(raw);
+      const zone = fake.zones.get(zone_id);
+      if (zone?.status !== "active") return fail(400, 100117, "The zone is not active.");
+      if (zone.records.some(({ name, type }) => name === hostname && /^(A|AAAA|CNAME)$/.test(type))) return fail(409, 100117, "Hostname already has externally managed DNS records");
+      if (fake.domains.some((one) => one.hostname === hostname)) return fail(409, 100116, "Hostname is already in use.");
+      fake.domains.push({ id: randomUUID(), hostname, service, zone_id });
+      return ok(fake.domains.at(-1));
+    }
+    if (path.startsWith("/workers/domains/")) {
+      fake.domains = fake.domains.filter(({ id }) => id !== path.split("/")[3]);
+      return ok(null);
+    }
     if (path === "/workers/scripts") return ok([...scripts.values()].map(({ id, tags, modified_on }) => ({ id, tags, modified_on })));
     if (path === "/workers/subdomain") {
       if (request.method === "PUT") fake.subdomain = JSON.parse(raw).subdomain;

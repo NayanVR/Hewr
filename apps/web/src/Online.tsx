@@ -1,19 +1,18 @@
 import type { PartsView, Used as UsedView } from "@hewr/contracts";
-import { cn } from "cn";
 import { ChevronRight, Ellipsis } from "lucide-react";
 import { useEffect, useState } from "react";
 import { PageTitle, Section } from "@/components/page.tsx";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Leave, OwnAddress } from "./Address.tsx";
 import { api, attempt } from "./api.ts";
 import { ago } from "./Home.tsx";
-import { Connect, Doing, History, isMissing, Parts, Review, Trouble, useWork, type Work } from "./Parts.tsx";
+import { Connect, Doing, History, isMissing, Parts, Review, SIGNING_IN, SigningIn, Trouble, useWork, type Work } from "./Parts.tsx";
 import { hasFailed, Schedules } from "./Schedules.tsx";
 import { Services } from "./Services.tsx";
 import { useApp } from "./store.ts";
 import { type Fix, people, Used, Wrong } from "./Used.tsx";
 
-const SIGNING_IN = "Waiting for you to finish on Cloudflare’s page in your browser…";
 type Tab = "overview" | "visitors" | "services" | "automatic" | "data";
 
 /** The app on the internet. One thing to look at a time: the overview says what matters now, and each tab has the rest of one subject. */
@@ -76,6 +75,7 @@ export function Online({ onFix }: { onFix: Fix }) {
               )}
             </>
           )}
+          {online && !view.plan && <OwnAddress view={view} work={work} />}
           {view.account && !work.doing && !view.plan && <History key={view.site?.at ?? "none"} />}
         </>
       )}
@@ -163,7 +163,8 @@ const STATE = { current: "Up to date", behind: "You have changes that aren’t o
 
 function Website({ view, work }: { view: PartsView; work: Work }) {
   const { id, doing, go } = work;
-  const { site, plan } = view;
+  const { site, plan, address } = view;
+  const [leaving, setLeaving] = useState(false);
   const prepare = (offline: boolean) => go("site", offline ? "One moment…" : "Getting your app ready…", api("site.plan", { id, offline }));
   const there = site && site.state !== "missing";
   const free = !doing && !view.busy && view.account && plan?.about !== "site";
@@ -194,6 +195,7 @@ function Website({ view, work }: { view: PartsView; work: Work }) {
               <Ellipsis />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-64">
+              {address?.state === "online" && <DropdownMenuItem onClick={() => setLeaving(true)}>Stop using {address.name}…</DropdownMenuItem>}
               {there && <DropdownMenuItem onClick={() => prepare(true)}>Take it offline…</DropdownMenuItem>}
               <DropdownMenuItem onClick={() => void go("site", "Disconnecting…", api("parts.disconnect", { id }))}>
                 <span className="min-w-0">
@@ -205,22 +207,16 @@ function Website({ view, work }: { view: PartsView; work: Work }) {
           </DropdownMenu>
         )}
       </div>
+      {address && <Leave address={address} work={work} open={leaving} onOpenChange={setLeaving} />}
       {plan?.about === "site" && <Review view={view} plan={plan} work={work} />}
-      <Doing work={work} about="site" />
+      {doing?.label !== SIGNING_IN && <Doing work={work} about="site" />}
       {!doing && view.busy && (
         <p role="status" className="working">
           Hewr is still working on this…
         </p>
       )}
       {doing?.label === SIGNING_IN && (
-        <div className="flex gap-2">
-          <a className={cn(buttonVariants({ variant: "outline" }))} href="http://localhost:8976/" target="_blank" rel="noreferrer">
-            Open the page again
-          </a>
-          <Button variant="ghost" onClick={() => void attempt(api("parts.disconnect", { id }))}>
-            Cancel
-          </Button>
-        </div>
+        <SigningIn id={id} />
       )}
       {!doing && !view.account && <Connect onSignIn={() => void go("site", SIGNING_IN, api("parts.signIn", { id }))} onConnect={(token) => void go("site", "Checking the key…", api("parts.connect", { id, token }))} />}
     </div>

@@ -15,12 +15,18 @@ export const START = `http://localhost:${PORT}/`;
 const BACK = `${START}callback`;
 /** Exactly what was ticked for Hewr at Cloudflare. `offline_access` lets Hewr stay connected. */
 const SCOPE = "workers-scripts.admin queues.write workers-r2.write account-settings.read offline_access";
+/** Only for someone who brings a domain: it reaches every domain they have. Must be ticked for Hewr at Cloudflare as well, as optional. */
+const FOR_DOMAINS = " zone.read dns.write";
 const PATIENCE = 10 * 60_000;
 
 type Answer = { code: string; tell: (text: string) => void };
 let stop: (() => Promise<void>) | null = null;
-/** Stop waiting for the browser, if anything is. */
-export const cancel = () => void stop?.();
+/** Stop waiting for the browser. False when nothing was. */
+export const cancel = () => {
+  const waiting = stop !== null;
+  void stop?.();
+  return waiting;
+};
 
 const page = (response: ServerResponse, status: number, text: string) => {
   response.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", connection: "close" });
@@ -40,14 +46,14 @@ const closed = (server: Server) =>
   });
 
 /** Send the browser to Cloudflare and wait for it to come back. Null when the user stopped it. */
-async function browse(verifier: string, open: (url: string) => void): Promise<Answer | null> {
+async function browse(verifier: string, open: (url: string) => void, scope: string): Promise<Answer | null> {
   await stop?.();
   const state = randomBytes(32).toString("base64url");
   const there = `${loginUrl}/auth?${new URLSearchParams({
     client_id: CLIENT,
     response_type: "code",
     redirect_uri: BACK,
-    scope: SCOPE,
+    scope,
     state,
     code_challenge: createHash("sha256").update(verifier).digest("base64url"),
     code_challenge_method: "S256",
@@ -92,14 +98,14 @@ async function browse(verifier: string, open: (url: string) => void): Promise<An
 }
 
 /** False when the user stopped it. `open` shows an address in the browser. */
-export const signIn = Effect.fnUntraced(function* (open: (url: string) => void) {
+export const signIn = Effect.fnUntraced(function* (open: (url: string) => void, domains = false) {
   const verifier = randomBytes(32).toString("base64url");
   const attempt = <A>(work: () => Promise<A>) =>
     Effect.tryPromise({ try: work, catch: (error) => (error instanceof Problem ? error : explain(String(error), "Cloudflare couldn’t connect Hewr.")) });
-  const answer = yield* attempt(() => browse(verifier, open));
+  const answer = yield* attempt(() => browse(verifier, open, domains ? SCOPE + FOR_DOMAINS : SCOPE));
   if (!answer) return false;
   yield* attempt(() => tokens({ grant_type: "authorization_code", code: answer.code, redirect_uri: BACK, code_verifier: verifier })).pipe(
-    Effect.flatMap(({ token, ...renewal }) => connect(token, renewal)),
+    Effect.flatMap(({ token, ...renewal }) => connect(token, { ...renewal, ...(domains ? { domains } : {}) })),
     Effect.tap(() => Effect.sync(() => answer.tell("Hewr is connected. You can close this page and go back to Hewr."))),
     Effect.onError(() => Effect.sync(() => answer.tell("Hewr was not connected. Go back to Hewr to see why."))),
   );

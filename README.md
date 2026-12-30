@@ -235,6 +235,24 @@ has room for 100 Workers. An app reaches only its own objects: its name comes wi
 PKCE, no secret). That address, the client ID and the permissions are registered at Cloudflare and must match to the letter.
 Tokens run out, so everything takes its connection from `cloudflare.current`, which renews it. A key works as well.
 
+### A domain of the user's own
+
+`domain.ts`. Cloudflare only puts an app at a domain its account looks after, which on the free plan means that the domain's nameservers are Cloudflare's.
+It can be bought anywhere; `SELLERS` has the steps for Hostinger and GoDaddy. Who sold it comes from the public register (RDAP; IANA's list says which one). Where that
+doesn't say, as for .io, Cloudflare may know, and otherwise the nameservers are a guess.
+
+```
+name  →  read what the domain says now  →  the user reads what changes  →  add it to their account, copy its settings
+→  they change the nameservers where they bought it  →  Cloudflare sees that  →  the app takes the address
+```
+
+- **Email must keep working.** A setting that can't be read stops everything before anything is made, and without the email settings copied
+  the nameservers are never shown. Copies lead straight to where they did, not through Cloudflare. Unusual names can still be missed, so the page lists what was copied.
+- **A domain is never removed from the account**: once it has moved, its email depends on being there. "Stop using it" puts back what was at the address.
+- **The permission is asked for only when someone brings a domain** (`zone.read dns.write`), because it reaches every domain they have. Both have to be ticked
+  for Hewr's sign-in at Cloudflare, as optional. A connection with a key signs in instead.
+- The `workers.dev` link always keeps working. Offline, the address is kept in `domain.json` for when the app comes back.
+
 ## How an app goes online
 
 ```
@@ -328,7 +346,7 @@ A preview nobody is looking at stops after a minute, and at most two run at once
 ## Not built yet
 
 1. Connecting with a key instead of signing in, on a real Cloudflare account
-2. An address of the user's own (a custom domain). WhatsApp and Razorpay with real accounts: so far only against stand-ins
+2. A domain of the user's own, WhatsApp and Razorpay with real accounts: so far only against stand-ins
 3. Pasting pictures into the chat
 4. Signing, notarising, updates on the Mac, an app icon
 5. The phone companion

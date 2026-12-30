@@ -60,6 +60,19 @@ test("a sign-in that Cloudflare ended asks to connect again; no internet does no
   assert.equal(cloudflare.connection(), null);
 });
 
+test("domains are only asked for when someone brings one, and stopping that keeps the sign-in", async () => {
+  await run(signIn((url) => void fetch(url)));
+  assert.doesNotMatch(fake.signedIn.scope, /dns/);
+  assert.equal((await run(parts.status(project))).domains, false);
+  const stopped = run(parts.signIn(project, () => void run(parts.disconnect(project)), true));
+  assert.equal((await stopped).account, "My shop");
+  assert.equal((await run(parts.signIn(project, (url) => void fetch(url), true))).domains, true);
+  assert.match(fake.signedIn.scope, /zone\.read dns\.write/);
+  age();
+  assert.equal((await run(cloudflare.current))!.domains, true);
+  await run(parts.disconnect(project));
+});
+
 test("saying no, an answer to something else, stopping, and starting over", async () => {
   const back = (query: string) => fetch(`${START}callback?${query}`);
   const no = run(

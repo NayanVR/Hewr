@@ -138,10 +138,13 @@ export const handlers = Api.toLayer({
   "site.plan": ({ id, offline }) => load(id).pipe(Effect.flatMap((project) => finish(parts.planSite(project, offline)))),
   "site.used": ({ id }) => load(id).pipe(Effect.flatMap(parts.used)),
   "site.back": ({ id, at }) => load(id).pipe(Effect.flatMap((project) => finish(parts.planBack(project, at)))),
+  "address.plan": ({ id, name }) => load(id).pipe(Effect.flatMap((project) => finish(parts.planAddress(project, name)))),
+  "address.check": ({ id }) => load(id).pipe(Effect.flatMap((project) => finish(parts.checkAddress(project)))),
+  "address.leave": ({ id }) => load(id).pipe(Effect.flatMap((project) => finish(parts.leaveAddress(project)))),
   "parts.approve": ({ id, planId }) => load(id).pipe(Effect.flatMap((project) => finish(parts.apply(project, planId)))),
   "parts.history": ({ id }) => load(id).pipe(Effect.map(parts.history)),
   "parts.connect": ({ id, token }) => load(id).pipe(Effect.flatMap((project) => finish(parts.connect(project, token)))),
-  "parts.signIn": ({ id }) => load(id).pipe(Effect.flatMap((project) => finish(parts.signIn(project, (url) => Effect.runFork(exec(opener, [url])))))),
+  "parts.signIn": ({ id, domains }) => load(id).pipe(Effect.flatMap((project) => finish(parts.signIn(project, (url) => Effect.runFork(exec(opener, [url])), domains)))),
   "parts.disconnect": ({ id }) => load(id).pipe(Effect.flatMap((project) => parts.disconnect(project))),
 
   "services.connect": ({ id, service, where, values }) =>
