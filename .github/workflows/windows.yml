@@ -52,7 +52,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: hewr-windows
-          path: apps/desktop/release/*.exe
+          # An installed Hewr reads latest.yml to find a newer one, and the blockmap to get only what changed.
+          path: |
+            apps/desktop/release/*.exe
+            apps/desktop/release/*.exe.blockmap
+            apps/desktop/release/latest.yml
 
   # A version tag puts the installer on the download page, but only when everything above passed.
   release:
@@ -64,7 +68,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: hewr-windows }
       - run: |
-          mv *.exe Hewr-Setup.exe
-          gh release create "$GITHUB_REF_NAME" Hewr-Setup.exe --repo "$GITHUB_REPOSITORY" --title "Hewr ${GITHUB_REF_NAME#v}" --prerelease \
+          grep -qx "version: ${GITHUB_REF_NAME#v}" latest.yml || { echo "::error::The tag and the version in apps/desktop/package.json differ"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" Hewr-Setup.exe Hewr-Setup.exe.blockmap latest.yml --repo "$GITHUB_REPOSITORY" --title "Hewr ${GITHUB_REF_NAME#v}" --latest \
             --notes "For Windows. It isn't signed yet: if Windows warns about it, choose More info, then Run anyway."
         env: { GH_TOKEN: "${{ github.token }}" }

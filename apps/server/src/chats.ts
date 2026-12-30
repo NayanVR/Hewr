@@ -20,6 +20,7 @@ type Work = { stop: Deferred.Deferred<void>; ended: Deferred.Deferred<void>; atW
 /** Chats with work in progress. One message at a time in each; any number of chats at once. */
 const busy = new Map<string, Work>();
 export const isRunning = (chat: string) => busy.has(chat);
+export const anyRunning = () => busy.size > 0;
 
 export const toPublic = ({ port: _port, ...project }: ProjectRow): Project => project;
 const toPublicChat = ({ project: _project, base: _base, ...chat }: ChatRow): Chat => ({ ...chat, running: isRunning(chat.id) });

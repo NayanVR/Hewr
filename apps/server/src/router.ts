@@ -29,7 +29,15 @@ const loadIdle = (id: string) =>
  * must not cut an install, a restore or a change to someone's cloud account in half, so those run on their own.
  */
 const finish = <A, E>(change: Effect.Effect<A, E>) =>
-  Effect.forkDetach(change, { startImmediately: true }).pipe(Effect.flatMap(Fiber.join));
+  Effect.forkDetach(
+    Effect.acquireUseRelease(
+      Effect.sync(() => void changing++),
+      () => change,
+      () => Effect.sync(() => void changing--),
+    ),
+    { startImmediately: true },
+  ).pipe(Effect.flatMap(Fiber.join));
+let changing = 0;
 
 const orBug = <A>(change: Effect.Effect<A, Refused | git.GitFailed>) => Effect.catchTag(change, "GitFailed", Effect.die);
 
@@ -40,6 +48,8 @@ const retry = (project: Parameters<typeof work.reshow>[0], where: "online" | "pr
 const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
 
 export const handlers = Api.toLayer({
+  busy: () => Effect.sync(() => changing > 0 || work.anyRunning()),
+
   "setup.status": () => providers.status,
   "setup.install": ({ provider }) => finish(providers.install(provider).pipe(Effect.andThen(providers.status))),
   "setup.guard": ({ provider }) => finish(providers.guard(provider).pipe(Effect.andThen(providers.status))),

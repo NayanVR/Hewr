@@ -1,10 +1,12 @@
 import type { ListedProject } from "@hewr/contracts";
 import { cn } from "cn";
-import { Globe, Hammer, History, House, type LucideIcon, PanelLeft, Plus, Settings2 } from "lucide-react";
+import { ArrowDownToLine, Globe, Hammer, History, House, type LucideIcon, PanelLeft, Plus, Settings2 } from "lucide-react";
 import { type ReactNode, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { AppTile } from "@/components/app-tile.tsx";
 import { IconButton } from "@/components/icon-button.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { api, attempt } from "./api.ts";
 import { Chats } from "./Chats.tsx";
 import { Mark } from "./Mark.tsx";
 import { needsAttention } from "./Parts.tsx";
@@ -160,6 +162,7 @@ export function Sidebar() {
             ))}
           </div>
         </div>
+        <Update />
         <nav aria-label="Switch app" className="flex shrink-0 items-center gap-0.5 p-2">
           <IconButton label="Home" side="top" className={cn("hover:bg-sidebar-hover", near === 0 && "bg-sidebar-accent")} aria-current={near === 0 || undefined} onClick={goHome}>
             <House />
@@ -175,6 +178,25 @@ export function Sidebar() {
         </nav>
       </aside>
     </>
+  );
+}
+
+/** A newer Hewr is here. Without this button it goes in when Hewr is closed, so there is nothing to nag about. */
+function Update() {
+  const [ready, setReady] = useState(false);
+  useEffect(() => void window.hewr?.updateReady().then(() => setReady(true)), []);
+  if (!ready) return null;
+  const restart = async () => {
+    const busy = await attempt(api("busy", undefined));
+    if (busy) toast("Hewr is still working on something. Restart when it’s done, or just close Hewr later: the update goes in then.");
+    if (busy === false) await attempt(window.hewr!.updateRestart());
+  };
+  return (
+    <div role="status" className="px-2 pt-2">
+      <button type="button" className={cn("flex h-8 w-full items-center gap-2.5 px-2 font-medium", row(false))} onClick={restart}>
+        <ArrowDownToLine size={16} className="text-sidebar-muted" /> Restart to update
+      </button>
+    </div>
   );
 }
 

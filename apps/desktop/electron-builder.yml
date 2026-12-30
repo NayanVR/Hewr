@@ -14,4 +14,7 @@ mac:
   # Vite in the user's project loads native modules we did not sign.
   hardenedRuntime: true
 win: { target: nsis }
+nsis: { artifactName: Hewr-Setup.exe }
+# Where an installed Hewr looks for a newer one. Only the workflow puts anything there.
+publish: { provider: github, owner: NayanVR, repo: Hewr }
 linux: { target: AppImage, category: Development }

@@ -11,7 +11,13 @@ type Connection = { url: string; token: string };
 declare global {
   interface Window {
     /** Present in the desktop app only. The UI must work without it. */
-    hewr?: { platform: string; connect: () => Promise<Connection> };
+    hewr?: {
+      platform: string;
+      connect: () => Promise<Connection>;
+      /** Settles once a newer Hewr is on this computer, which may be never. */
+      updateReady: () => Promise<void>;
+      updateRestart: () => Promise<void>;
+    };
   }
 }
 
