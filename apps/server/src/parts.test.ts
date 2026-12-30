@@ -199,6 +199,8 @@ test("problems are explained, with the raw error kept", async () => {
   assert.match(refused.problem!.detail, /Authentication error/);
   assert.equal(refused.parts[0]!.state, "unknown");
   assert.match((await run(parts.plan(a.project, []))).problem!.text, /didn’t let/);
+  fake.failWith = { status: 400, code: 10021, message: "Uncaught Error: over the limit\n  at server.js:35:7" };
+  assert.match((await run(parts.status(a.project))).problem!.text, /doesn’t start/);
   fake.failWith = null;
   assert.match((await run(parts.connect(a.project, "short"))).problem!.text, /whole key/);
   assert.match(JSON.stringify(parts.history(a.project)), /Authentication error/);
