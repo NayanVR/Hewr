@@ -8,27 +8,29 @@ import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { api, attempt } from "./api.ts";
 import { ago } from "./Home.tsx";
+import { hasFailed } from "./Schedules.tsx";
 import { isRunning, useApp } from "./store.ts";
 
 const STATE: Record<Part["state"], string> = {
-  new: "Needed. Not added yet.",
-  working: "In place",
-  unfinished: "Interrupted before it was finished",
-  missing: "Gone. It was deleted outside Hewr.",
-  unused: "Your app no longer uses it. Kept, with everything in it.",
+  new: "Added when you put your app online",
+  working: "In use",
+  resting: "Kept for when your app is online again",
+  missing: "Deleted outside Hewr. The next update adds it again, empty.",
+  unused: "No longer used, but kept",
   leaving: "No longer needed",
-  online: "Only the version that’s online still uses it. You can remove it after you update that.",
+  online: "No longer used after your next update",
   unknown: "Couldn’t be checked",
 };
-const PENDING = new Set<Part["state"]>(["new", "unfinished", "missing", "leaving"]);
+/** Nothing online uses these, so they can go. */
+const FREE = new Set<Part["state"]>(["unused", "leaving", "resting"]);
+export const isMissing = (part: Part) => part.state === "missing";
 export const needsAttention = (view: PartsView | null) =>
-  !!view && (view.problem !== null || view.parts.some((part) => PENDING.has(part.state)));
+  !!view && (view.problem !== null || view.parts.some(isMissing) || view.services.some((service) => service.online === "needed") || view.schedules.some(hasFailed));
 
 /** Cloudflare's own page for making a key, already filled in with only what Hewr needs. */
 const KEY_PAGE = `https://dash.cloudflare.com/profile/api-tokens?${new URLSearchParams({
   permissionGroupKeys: JSON.stringify([
     { key: "workers_scripts", type: "edit" },
-    { key: "d1", type: "edit" },
     { key: "queues", type: "edit" },
     { key: "workers_r2", type: "edit" },
     { key: "account_settings", type: "read" },
@@ -38,9 +40,7 @@ const KEY_PAGE = `https://dash.cloudflare.com/profile/api-tokens?${new URLSearch
   name: "Hewr",
 })}`;
 
-export const isPending = (view: PartsView) => view.parts.some((part) => PENDING.has(part.state));
-
-type About = PartsPlan["about"];
+type About = PartsPlan["about"] | "services";
 /** Ask for something that takes a while, and show what comes back. `doing` says what is going on, and in which part of the page. */
 export function useWork() {
   const id = useApp((s) => s.current!);
@@ -62,10 +62,12 @@ export const Doing = ({ work, about }: { work: Work; about: About }) =>
     </p>
   );
 
+/** Only said when there is something to say about it. */
+const SAME = /^(No change|Nothing more)/;
 /** What will happen, what it costs, and the one button that makes it so. */
 export function Review({ view, plan, work }: { view: PartsView; plan: PartsPlan; work: Work }) {
   const danger = plan.changes.some((change) => change.danger);
-  const label = plan.about === "site" ? "This takes a moment…" : "Making the changes…";
+  const label = plan.about === "parts" ? "Making the changes…" : view.site?.url ? "Changing it, and checking that it works…" : "Putting it online. The first time can take ten minutes, and you can carry on meanwhile…";
   return (
     <section aria-label="What will change" className="space-y-4 rounded-xl border p-4">
       <ul className="space-y-3">
@@ -73,10 +75,7 @@ export function Review({ view, plan, work }: { view: PartsView; plan: PartsPlan;
           <li key={change.id}>
             <h3 className={`font-medium ${change.danger ? "text-destructive" : ""}`}>{change.title}</h3>
             <p className="text-muted-foreground">{change.effect}</p>
-            <p className="mt-1">
-              <span className="font-medium">Cost: </span>
-              {change.cost}
-            </p>
+            {!SAME.test(change.cost) && <p>{change.cost}</p>}
           </li>
         ))}
       </ul>
@@ -97,18 +96,22 @@ export function Review({ view, plan, work }: { view: PartsView; plan: PartsPlan;
   );
 }
 
+/** `note` replaces what its state is normally called. */
+export const PartRow = ({ part, note }: { part: Part; note?: string | undefined }) => (
+  <div className="flex min-w-0 flex-1 items-start gap-3">
+    <StateIcon state={part.state} />
+    <div className="min-w-0 flex-1">
+      <p className="truncate font-medium">{part.name}</p>
+      <p className="text-muted-foreground">{note ?? STATE[part.state]}</p>
+    </div>
+  </div>
+);
+
 /** What the app uses in the user's own Cloudflare account. Nothing changes until they have read what and what it costs. */
 export function Parts({ view, work }: { view: PartsView; work: Work }) {
   const running = useApp(isRunning);
-  const { id, doing, go } = work;
+  const { doing } = work;
   const plan = view.plan?.about === "parts" ? view.plan : null;
-  const review = (remove: string[] = []) =>
-    go(
-      "parts",
-      view.toolsReady ? "Working out what will change…" : "Getting ready. The first time downloads about 75 MB, so it can take a few minutes…",
-      api("parts.plan", { id, remove }),
-    );
-
   return (
     <div className="space-y-3">
       {plan ? (
@@ -117,13 +120,9 @@ export function Parts({ view, work }: { view: PartsView; work: Work }) {
         <ul className="divide-y rounded-xl border">
           {view.parts.map((part) => (
             <li key={part.id} className="flex items-start gap-3 p-3.5">
-              <StateIcon state={part.state} />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium">{part.name}</span>
-                <span className="block text-muted-foreground">{STATE[part.state]}</span>
-              </span>
-              {part.state === "unused" && !doing && (
-                <Button variant="ghost" size="sm" disabled={running} aria-label={`Delete ${part.name}`} onClick={() => review([part.id])}>
+              <PartRow part={part} />
+              {FREE.has(part.state) && !doing && (
+                <Button variant="ghost" size="sm" disabled={running} aria-label={`Delete ${part.name}`} onClick={() => work.go("parts", "Looking at what’s in it…", api("parts.plan", { id: work.id, remove: [part.id] }))}>
                   Delete…
                 </Button>
               )}
@@ -132,19 +131,14 @@ export function Parts({ view, work }: { view: PartsView; work: Work }) {
         </ul>
       )}
       <Doing work={work} about="parts" />
-      {view.account && isPending(view) && !plan && !doing && (
-        <Button disabled={running} onClick={() => review()}>
-          See what will change
-        </Button>
-      )}
     </div>
   );
 }
 
 function StateIcon({ state }: { state: Part["state"] }) {
   const shared = { size: 16, className: "mt-0.5 shrink-0", "aria-hidden": true };
-  if (state === "working") return <CircleCheck {...shared} className={`${shared.className} text-app`} />;
-  if (state === "missing" || state === "unfinished" || state === "unknown") return <CircleAlert {...shared} className={`${shared.className} text-destructive`} />;
+  if (state === "working" || state === "resting") return <CircleCheck {...shared} className={`${shared.className} text-app`} />;
+  if (state === "missing" || state === "unknown") return <CircleAlert {...shared} className={`${shared.className} text-destructive`} />;
   return <CircleDashed {...shared} className={`${shared.className} text-muted-foreground`} />;
 }
 
@@ -175,7 +169,7 @@ export function Connect({ onSignIn, onConnect }: { onSignIn: () => void; onConne
   return (
     <div className="space-y-3">
       <p className="text-muted-foreground">
-        Your app goes in your own Cloudflare account, which is free to open. Cloudflare’s page opens in your browser: sign in there and allow Hewr.
+        Your app goes in your own Cloudflare account, which is free. Sign in there and allow Hewr.
       </p>
       <Button onClick={onSignIn}>Connect Cloudflare</Button>
       <details>
@@ -216,7 +210,7 @@ export function History() {
         if (e.currentTarget.open) setEntries((await attempt(api("parts.history", { id }))) ?? []);
       }}
     >
-      <summary className="text-muted-foreground">What happened before</summary>
+      <summary className="text-muted-foreground">History</summary>
       <ol className="mt-2 max-h-48 space-y-2 overflow-y-auto">
         {entries?.length === 0 && <li className="text-muted-foreground">Nothing yet.</li>}
         {entries?.map((entry, index) => (

@@ -1,136 +1,51 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Part, type PartChange, PartKind, type PartsLogEntry, type PartsPlan, type PartsProblem, type PartsView } from "@hewr/contracts";
+import type { Part, PartsLogEntry, PartsPlan, PartsProblem, PartsView, Used } from "@hewr/contracts";
 import { Cause, Effect } from "effect";
 import * as cloudflare from "./cloudflare.ts";
 import { dataDir } from "./env.ts";
-import { idOf, KEY, keyOf, kindOf, type Need, nameOf, readNeeds } from "./needs.ts";
-import { explain, Problem, toProblem } from "./problem.ts";
+import { emit } from "./hub.ts";
+import * as keeper from "./keeper.ts";
+import { idOf, KEY, keyOf, KINDS, kindOf, type Need, nameOf, readNeeds } from "./needs.ts";
+import { Problem, toProblem } from "./problem.ts";
+import * as services from "./services.ts";
 import * as signin from "./signin.ts";
 import * as site from "./site.ts";
-import { CONFIG, prepareTools, tofu, toolsReady, writeLock } from "./tofu.ts";
 
 /**
- * What an app needs outside this computer. The AI can only edit the list of needs, `hewr.json`. This file compares it
- * with what exists, has OpenTofu plan the difference, refuses any plan that touches data without the user's say, and
- * applies exactly the plan they approved.
+ * What an app needs outside this computer. The AI can only edit the list of needs, `hewr.json`. This file compares it with what
+ * exists and shows the difference. What is missing is made when the app goes online, after a yes; nothing that holds
+ * people's information is ever deleted unless they chose it by name.
  */
 
 type Target = site.Target;
-
-/* ---------- what each kind is ---------- */
-
-// Prices checked 2026-12-23 on developers.cloudflare.com (d1, r2 and queues pricing).
-const KINDS: Record<PartKind, { type: string; nameField: string; holdsData: boolean; importId: (account: string, id: string) => string; what: string; cost: string }> = {
-  database: {
-    type: "cloudflare_d1_database",
-    nameField: "name",
-    holdsData: true,
-    importId: (account, id) => `${account}/${id}`,
-    what: "A place in your Cloudflare account to keep your app’s information.",
-    cost: "Free up to 5 GB and 100,000 saves a day. On Cloudflare’s free plan it stops there instead of billing you. The paid plan has more room, from $5 a month.",
-  },
-  files: {
-    type: "cloudflare_r2_bucket",
-    nameField: "name",
-    holdsData: true,
-    importId: (account, id) => `${account}/${id}/default`,
-    what: "A place in your Cloudflare account to keep photos and files.",
-    cost: "Free up to 10 GB, then about $0.02 a month for each extra GB. Cloudflare asks for a card first.",
-  },
-  queue: {
-    type: "cloudflare_queue",
-    nameField: "queue_name",
-    holdsData: false,
-    importId: (account, id) => `${account}/${id}`,
-    what: "A waiting line, so nothing gets lost when your app is busy.",
-    cost: "Free for about 3,000 messages a day. More needs Cloudflare’s paid plan, from $5 a month.",
-  },
-};
-const kindOfType = (type: string) => PartKind.literals.find((kind) => KINDS[kind].type === type);
-const addressOf = (id: string) => `${KINDS[kindOf(id)].type}.${keyOf(id)}`;
 const holdsData = (id: string) => KINDS[kindOf(id)].holdsData;
 
 /* ---------- what exists ---------- */
 
 const folder = (project: Target) => join(dataDir, "parts", project.id);
 /** Our names are fixed per app, which is what makes an interrupted creation findable afterwards. */
-const prefixOf = (project: Target) => `hewr-${project.id.replaceAll("-", "").slice(0, 12)}-`;
+const prefixOf = (project: Target) => `hewr-${site.nameFor(project)}-`;
 
-type Recorded = Map<string, { account: string }>;
-const stateFile = (project: Target) => join(folder(project), "terraform.tfstate");
-
-/** OpenTofu's own record. Losing it is survivable, because everything can be found again by name. */
-function readRecord(project: Target): Recorded | null {
-  const file = stateFile(project);
-  if (!existsSync(file)) return new Map();
-  try {
-    // ponytail: reads the state file directly (format 4, engine version pinned); `tofu show -json` is 0.3 s slower.
-    const state = JSON.parse(readFileSync(file, "utf8"));
-    const recorded: Recorded = new Map();
-    for (const resource of state.resources) {
-      const kind = kindOfType(resource.type);
-      if (kind && resource.instances.length) recorded.set(idOf(kind, resource.name), { account: resource.instances[0].attributes.account_id });
-    }
-    return recorded;
-  } catch {
-    return null;
-  }
-}
-
-const look = Effect.fnUntraced(function* (project: Target, connection: cloudflare.Connection) {
+/** What an app has in the account, whether it is online, and what the Keeper knows about it. */
+const everything = Effect.fnUntraced(function* (project: Target, connection: cloudflare.Connection) {
   const prefix = prefixOf(project);
-  const cloud = new Map<string, string>();
-  for (const { kind, name, cloudId } of yield* cloudflare.list(connection, prefix)) {
+  const [found, scripts] = yield* Effect.all([cloudflare.list(connection, prefix), cloudflare.scripts(connection)], { concurrency: "unbounded" });
+  const kept = keeper.isThere(scripts) ? yield* keeper.talk<keeper.Overview>(connection, site.nameFor(project), null, "overview") : keeper.NOTHING;
+  const cloud: site.Cloud = new Map(kept.databases.map((key) => [idOf("database", key), key]));
+  for (const { kind, name, cloudId } of found) {
     const key = name.slice(prefix.length);
-    if (KEY.test(key) && !cloud.has(idOf(kind, key))) cloud.set(idOf(kind, key), cloudId);
+    if (KEY.test(key)) cloud.set(idOf(kind, key), cloudId);
   }
-  return cloud;
+  return { cloud, online: site.find(project, scripts), kept };
 });
 
-/** The parts, and the app itself. */
-const everything = (project: Target, connection: cloudflare.Connection) =>
-  Effect.all([look(project, connection), existsSync(folder(project)) ? site.find(project, connection) : Effect.succeed(null)], { concurrency: "unbounded" });
-
-function sameAccount(project: Target, recorded: Recorded, connection: cloudflare.Connection) {
-  const online = site.recorded(project);
-  for (const { account } of [...recorded.values(), ...(online ? [online] : [])]) {
-    if (account !== connection.account) {
-      return Effect.fail(
-        new Problem("This app is in a different Cloudflare account. Connect that one to see or change it.", `recorded in ${account}`),
-      );
-    }
-  }
-  return Effect.void;
-}
-
-/* ---------- the check on every plan ---------- */
-
-type Action = "add" | "finish" | "adjust" | "delete";
-
-/**
- * The one gate between a plan and someone's data. Allows only what was asked for, by name; anything else, including
- * every "replace", stops the whole plan. OpenTofu's own prevent_destroy is not enough: it vanishes with the entry.
- */
-export function checkPlan(plan: any, allowed: { keep: Set<string>; remove: Set<string> }): { id: string; action: Action }[] {
-  if (!String(plan?.format_version).startsWith("1.") || plan.errored === true) throw new Problem(REFUSED, "The plan is not in a form Hewr knows.");
-  const steps: { id: string; action: Action }[] = [];
-  for (const { type, name, change } of plan.resource_changes ?? []) {
-    const kind = kindOfType(type);
-    const id = kind && idOf(kind, name);
-    const does = [...(change?.actions ?? [])].join("+");
-    if (id && allowed.keep.has(id)) {
-      if (change.importing && (does === "no-op" || does === "update")) steps.push({ id, action: "finish" });
-      else if (does === "create") steps.push({ id, action: "add" });
-      else if (does === "update") steps.push({ id, action: "adjust" });
-      else if (does !== "no-op" && does !== "read") throw new Problem(REFUSED, `${type}.${name}: ${does}`);
-    } else if (id && allowed.remove.has(id) && does === "delete") steps.push({ id, action: "delete" });
-    else throw new Problem(REFUSED, `${type}.${name}: ${does}`);
-  }
-  return steps;
-}
-const REFUSED = "Hewr stopped, because this change could have deleted something you didn’t ask to delete. Nothing was changed.";
+/** Another account must not look like everything was deleted. */
+const sameAccount = (project: Target, connection: cloudflare.Connection) => {
+  const account = site.recorded(project)?.account ?? connection.account;
+  return account === connection.account ? Effect.void : Effect.fail(new Problem("This app is in a different Cloudflare account. Connect that one to see or change it.", `recorded in ${account}`));
+};
 
 /* ---------- history ---------- */
 
@@ -174,18 +89,27 @@ const shown = (cause: Cause.Cause<Problem>) => toProblem(Cause.squash(cause));
 export const status = Effect.fnUntraced(function* (project: Target, earlier: PartsProblem | null = null) {
   let problem = earlier;
   let needs = new Map<string, Need>();
-  let recorded: Recorded = new Map();
-  let cloud: Map<string, string> | null = null;
+  let cloud: site.Cloud | null = null;
   let online: site.Online | null | undefined;
+  let using: PartsView["services"] = [];
+  let timed: PartsView["schedules"] = [];
+  let moments: PartsView["moments"] = [];
   yield* Effect.gen(function* () {
-    recorded = readRecord(project) ?? recorded;
     needs = yield* readNeeds(project.path);
+    const record = site.recorded(project);
+    const there = record && !record.offline ? undefined : null;
+    using = yield* services.view(project, null, there);
+    timed = yield* site.schedules(project, null, there, null);
     // An app that needs nothing costs nothing: no request is made for it.
     if (!cloudflare.connection() || !(needs.size || existsSync(folder(project)))) return;
     const connection = yield* cloudflare.current;
     if (connection) {
-      yield* sameAccount(project, recorded, connection);
-      [cloud, online] = yield* everything(project, connection);
+      yield* sameAccount(project, connection);
+      const all = yield* everything(project, connection);
+      ({ cloud, online } = all);
+      if (online) moments = [...new Map(all.kept.moments.map(({ at, what }) => [at, { at, what }])).values()].filter(({ at }) => at > Date.now() - site.KEPT_FOR).reverse();
+      if (using.length) using = yield* services.view(project, connection, online, all.kept);
+      if (timed.length) timed = yield* site.schedules(project, connection, online, cloud);
     }
   }).pipe(
     Effect.catchCause((cause) =>
@@ -194,52 +118,74 @@ export const status = Effect.fnUntraced(function* (project: Target, earlier: Par
       }),
     ),
   );
-  const view: PartsView = { account: cloudflare.connection()?.name ?? null, toolsReady: toolsReady(), parts: partsOf(needs, recorded, cloud, online), site: yield* site.view(project, online), plan: null, problem };
+  const view: PartsView = { account: cloudflare.connection()?.name ?? null, parts: partsOf(project, needs, cloud, online), services: using, schedules: timed, moments, site: yield* site.view(project, online), busy: busy.has(project.id), plan: null, problem };
   return view;
 });
 
-function partsOf(needs: Map<string, Need>, recorded: Recorded, cloud: Map<string, string> | null, online?: site.Online | null): Part[] {
-  const parts: Part[] = [];
+function partsOf(project: Target, needs: Map<string, Need>, cloud: site.Cloud | null, online?: site.Online | null): Part[] {
   const stateOf = (id: string): Part["state"] => {
-    if (!cloud) return recorded.has(id) ? "unknown" : "new";
-    if (!needs.has(id) && online?.uses.has(id)) return "online";
-    if (!needs.has(id)) return holdsData(id) ? "unused" : "leaving";
-    if (cloud.has(id)) return recorded.has(id) ? "working" : "unfinished";
-    return recorded.has(id) ? "missing" : "new";
+    if (!cloud) return site.recorded(project) ? "unknown" : "new";
+    if (!cloud.has(id)) return online?.uses.has(id) ? "missing" : "new";
+    if (needs.has(id)) return online || !holdsData(id) ? "working" : "resting";
+    if (online?.uses.has(id)) return "online";
+    return holdsData(id) ? "unused" : "leaving";
   };
-  for (const id of new Set([...needs.keys(), ...recorded.keys(), ...(cloud?.keys() ?? [])])) {
-    if (cloud && !needs.has(id) && !cloud.has(id)) continue; // Not needed and already gone.
-    parts.push({ id, kind: kindOf(id), name: nameOf(id, needs), state: stateOf(id) });
-  }
-  return parts;
+  return [...new Set([...needs.keys(), ...(cloud?.keys() ?? [])])].map((id) => ({ id, kind: kindOf(id), name: nameOf(id, needs), state: stateOf(id) }));
 }
+
+const DAYS = 30;
+/** How people use the app online. Null when it isn't, or when that can't be looked up now. */
+export const used = (project: Target) =>
+  Effect.gen(function* () {
+    if (!site.recorded(project)?.sha) return null;
+    const connection = yield* cloudflare.current;
+    if (!connection) return null;
+    yield* sameAccount(project, connection);
+    const days = Array.from({ length: DAYS }, (_, back) => new Date(Date.now() - (DAYS - 1 - back) * 86_400_000).toLocaleDateString("en-CA"));
+    const { counts, wrong } = yield* keeper.talk<keeper.Used>(connection, site.nameFor(project), null, "used", days[0]);
+    const on = (day: string, what: string) => counts.find((one) => one.day === day && one.what === what)?.n ?? 0;
+    const most = (kind: string) => {
+      const all = new Map<string, number>();
+      for (const { what, n } of counts) if (what.startsWith(kind)) all.set(what.slice(kind.length), (all.get(what.slice(kind.length)) ?? 0) + n);
+      return [...all].map(([name, n]) => ({ name, n })).sort((a, b) => b.n - a.n);
+    };
+    const view: Used = { days: days.map((day) => ({ day, people: on(day, "people"), visits: on(day, "visits") })), did: most("did:"), from: most("from:").slice(0, 5), on: most("on:"), places: most("in:").slice(0, 5), wrong };
+    return view;
+  }).pipe(Effect.orElseSucceed(() => null)); // The page above it already says what is the matter.
 
 /** Whether removing the app from Hewr could leave something in the user's account that nobody would find again. */
 export const mayBeOnline = (project: Target) =>
   Effect.gen(function* () {
     if (!existsSync(folder(project))) return false; // Nothing was ever made for it.
-    if (!readRecord(project)) return true;
+    // Nobody can look, so go by what is noted here.
+    if (!cloudflare.connection()) return site.recorded(project) !== null;
     const { parts, problem, site: online } = yield* status(project);
     return problem !== null || (online !== null && online.state !== "missing") || parts.some(({ state }) => state !== "new" && state !== "missing");
   });
 
-const exclusive = (project: Target, work: Effect.Effect<PartsPlan | null, Problem>): Effect.Effect<PartsView> =>
+/** `long`: whoever leaves the page meanwhile and comes back is told that it is going on. */
+const exclusive = (project: Target, work: Effect.Effect<PartsPlan | null, Problem>, long = false): Effect.Effect<PartsView> =>
   Effect.suspend(() => {
     if (busy.has(project.id)) return status(project, { text: "Hewr is already working on this.", detail: "" });
     busy.add(project.id);
+    if (long) emit(project.id, { t: "parts" });
+    const over = Effect.sync(() => {
+      busy.delete(project.id);
+      if (long) emit(project.id, { t: "parts" });
+    });
     return work.pipe(
+      Effect.ensuring(over),
       Effect.flatMap((plan) => Effect.map(status(project), (view) => ({ ...view, plan }))),
       Effect.catchCause((cause) => {
         const problem = shown(cause);
         log(project, problem.text, problem.detail || null);
         return status(project, problem);
       }),
-      Effect.ensuring(Effect.sync(() => busy.delete(project.id))),
     );
   });
 
-/** Work out what would change. Changes nothing. `remove` names unused parts whose data the user chose to delete. */
-export const plan = (project: Target, remove: readonly string[] = []) =>
+/** Says what deleting these would do. Changes nothing. Whatever the app online uses is left out, however it was asked for. */
+export const plan = (project: Target, remove: readonly string[]) =>
   exclusive(
     project,
     Effect.gen(function* () {
@@ -247,86 +193,33 @@ export const plan = (project: Target, remove: readonly string[] = []) =>
       const needs = yield* readNeeds(project.path);
       const connection = yield* cloudflare.current;
       if (!connection) return yield* new Problem("Connect your Cloudflare account first.");
-      yield* prepareTools;
-
-      const cwd = folder(project);
-      mkdirSync(cwd, { recursive: true });
-      let recorded = readRecord(project);
-      if (!recorded) {
-        renameSync(stateFile(project), `${stateFile(project)}.unreadable-${Date.now()}`);
-        recorded = new Map();
-      }
-      yield* sameAccount(project, recorded, connection);
-      const [cloud, online] = yield* everything(project, connection);
-
-      // What the version online uses stays until a version that doesn't has taken its place.
-      const deleting = new Set(remove.filter((id) => !needs.has(id) && !online?.uses.has(id) && cloud.has(id) && recorded.has(id)));
-      // Everything needed, plus everything that exists and may not go yet: data nobody chose to delete, and things
-      // that must be put on record before they can be removed.
-      const keep = new Set(needs.keys());
-      for (const id of cloud.keys()) if (!deleting.has(id) && (holdsData(id) || !recorded.has(id) || online?.uses.has(id))) keep.add(id);
-      for (const id of recorded.keys()) if (!keep.has(id) && !holdsData(id)) deleting.add(id);
-
-      const resource: Record<string, Record<string, unknown>> = {};
-      for (const id of keep) {
-        const { type, nameField } = KINDS[kindOf(id)];
-        (resource[type] ??= {})[keyOf(id)] = {
-          account_id: connection.account,
-          [nameField]: prefixOf(project) + keyOf(id),
-          ...(holdsData(id) ? { lifecycle: { prevent_destroy: true } } : {}),
-        };
-      }
-      const adopt = [...keep].filter((id) => cloud.has(id) && !recorded.has(id));
-      writeLock(cwd);
-      writeFileSync(
-        join(cwd, "main.tf.json"),
-        JSON.stringify({
-          ...CONFIG,
-          ...(keep.size ? { resource } : {}),
-          ...(adopt.length
-            ? { import: adopt.map((id) => ({ to: addressOf(id), id: KINDS[kindOf(id)].importId(connection.account, cloud.get(id)!) })) }
-            : {}),
-        }),
-      );
-
-      const failed = "Hewr couldn’t work out the change. Nothing was changed.";
-      yield* tofu(cwd, connection.token, ["plan", "-no-color", "-out=plan.bin"], failed);
-      const planned = yield* tofu(cwd, connection.token, ["show", "-json", "plan.bin"], failed);
-      const steps = yield* Effect.try({
-        try: () => checkPlan(JSON.parse(planned), { keep, remove: deleting }),
-        catch: (error) => (error instanceof Problem ? error : explain(String(error), failed)),
-      });
-      if (!steps.length) return null;
-      const changes = steps.map((step) => wording(step, nameOf(step.id, needs), recorded.has(step.id)));
-      const approve = changes.some((change) => change.danger) ? "Delete for good" : "Make these changes";
-      return propose(project, connection.account, { about: "parts", approve, changes }, ({ token }) =>
-        tofu(cwd, token, ["apply", "-no-color", "plan.bin"], "The change didn’t finish. Check again to see where things stand and carry on.").pipe(
-          Effect.ensuring(Effect.sync(() => rmSync(join(cwd, "plan.bin"), { force: true }))),
-          Effect.asVoid,
-        ),
-      );
+      yield* sameAccount(project, connection);
+      const { cloud, online } = yield* everything(project, connection);
+      const chosen = [...new Set(remove)].filter((id) => cloud.has(id) && !online?.uses.has(id) && !(online && needs.has(id)));
+      if (!chosen.length) return null;
+      const changes = chosen.map((id) => ({
+        id,
+        title: holdsData(id) ? `Delete ${nameOf(id, needs)} for good` : `Remove ${nameOf(id, needs)}`,
+        effect: holdsData(id) ? "Everything in it is deleted. This can’t be undone, not even by going back to an earlier version." : "Your app no longer uses it. Messages still waiting in it are lost.",
+        cost: "Nothing more to pay for it.",
+        danger: holdsData(id),
+      }));
+      const approve = changes.some((change) => change.danger) ? "Delete for good" : "Remove it";
+      return propose(project, connection.account, { about: "parts", approve, changes }, Effect.fnUntraced(function* (to) {
+        const now = yield* everything(project, to);
+        for (const id of chosen) {
+          const place = now.cloud.get(id);
+          const kind = kindOf(id);
+          if (!place) continue; // Already gone.
+          if (now.online?.uses.has(id)) return yield* new Problem("Hewr stopped, because your app online started using this. Nothing more was deleted.");
+          if (kind === "database") {
+            yield* keeper.talk(to, site.nameFor(project), keyOf(id), "erase");
+            yield* keeper.talk(to, site.nameFor(project), null, "has", keyOf(id), false);
+          } else yield* cloudflare.unmake(to, kind, place);
+        }
+      }));
     }),
   );
-
-function wording({ id, action }: { id: string; action: Action }, name: string, existed: boolean): PartChange {
-  const { what, cost } = KINDS[kindOf(id)];
-  const change = (title: string, effect: string, price: string, danger = false) => ({ id, title, effect, cost: price, danger });
-  switch (action) {
-    case "add":
-      if (existed && holdsData(id)) {
-        return change(`Add ${name} again, empty`, "The old one was deleted outside Hewr, along with everything in it. This adds a new one with nothing in it.", cost);
-      }
-      return change(existed ? `Add ${name} again` : `Add ${name}`, what, cost);
-    case "finish":
-      return change(`Finish adding ${name}`, "This was interrupted earlier. Hewr picks up the one already made instead of making a second.", cost);
-    case "adjust":
-      return change(`Correct ${name}`, "Its settings were changed outside Hewr. What’s in it stays.", "No change in cost.");
-    case "delete":
-      return holdsData(id)
-        ? change(`Delete ${name} for good`, "Everything in it is deleted. This can’t be undone, not even by going back to an earlier version.", "Nothing more to pay for it.", true)
-        : change(`Remove ${name}`, "Your app no longer uses it. Messages still waiting in it are lost.", "Nothing more to pay for it.");
-  }
-}
 
 /** Build the app as it is now and work out what putting it online means, or say what taking it offline does. Changes nothing. */
 export const planSite = (project: Target, offline: boolean) =>
@@ -337,14 +230,14 @@ export const planSite = (project: Target, offline: boolean) =>
       const connection = yield* cloudflare.current;
       if (!connection) return yield* new Problem("Connect your Cloudflare account first.");
       mkdirSync(folder(project), { recursive: true });
-      yield* sameAccount(project, readRecord(project) ?? new Map(), connection);
-      const [cloud, online] = yield* everything(project, connection);
+      yield* sameAccount(project, connection);
+      const { cloud, online, kept } = yield* everything(project, connection);
       if (offline) {
         if (!online) return yield* new Problem("Your app is not online.");
         const change = {
           id: "site",
           title: "Take your app offline",
-          effect: "The link stops working for everyone. What people saved in it is kept, and you can put it online again.",
+          effect: `The link stops working for everyone. What people saved in it and the services you connected are kept, and you can put it online again.`,
           cost: "Nothing more to pay for the app itself.",
           danger: true,
         };
@@ -353,6 +246,32 @@ export const planSite = (project: Target, offline: boolean) =>
       const { ready, changes } = yield* site.prepare(project, connection, cloud, online);
       const approve = changes.some((change) => change.danger) ? "Go ahead anyway" : online ? "Update it" : "Put it online";
       return propose(project, connection.account, { about: "site", approve, changes }, (to) => site.release(project, to, ready, cloud));
+    }),
+  );
+
+/** Say what going back to a moment means, for the app online and for what people saved in it. Changes nothing yet. */
+export const planBack = (project: Target, at: number) =>
+  exclusive(
+    project,
+    Effect.gen(function* () {
+      plans.delete(project.id);
+      const connection = yield* cloudflare.current;
+      if (!connection) return yield* new Problem("Connect your Cloudflare account first.");
+      yield* sameAccount(project, connection);
+      const { cloud, online, kept } = yield* everything(project, connection);
+      const back = kept.moments.filter((one) => one.at === at && at > Date.now() - site.KEPT_FOR && cloud.has(idOf("database", one.key)));
+      if (!online || !back[0]) return yield* new Problem("Hewr can’t go back to that moment any more.");
+      const { ready, changes } = yield* site.prepare(project, connection, cloud, online, back[0].sha);
+      // What its steps do is of no interest: right after them, everything becomes what it was then.
+      const others = changes.slice(1).filter(({ id }) => !back.some(({ key }) => id === `steps.${idOf("database", key)}`));
+      const change = {
+        id: "site",
+        title: `Go back to ${new Date(at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}`,
+        effect: `The version from then is put back online, and ${back.map(({ key }) => nameOf(idOf("database", key), new Map())).join(" and ")} becomes what it was then. Anything saved since is taken out. You can undo this for 30 days.`,
+        cost: "No change in cost.",
+        danger: true,
+      };
+      return propose(project, connection.account, { about: "site", approve: "Go back", changes: [change, ...others] }, (to) => site.release(project, to, ready, cloud, back));
     }),
   );
 
@@ -373,7 +292,47 @@ export const apply = (project: Target, planId: string) =>
       log(project, `Done: ${titles}`);
       return null;
     }),
+    true,
   );
+
+type Where = services.Place["where"];
+/** Give the app the keys of a service, or take them away. Works at once, also for the version that is online. `connectionsSince` reads what is noted. */
+const change = (project: Target, where: Where, work: (place: services.Place) => Effect.Effect<string, Problem>) =>
+  exclusive(
+    project,
+    Effect.gen(function* () {
+      if (where === "preview") log(project, yield* work({ where }));
+      else {
+        const connection = yield* cloudflare.current;
+        if (!connection) return yield* new Problem("Connect your Cloudflare account first.");
+        yield* sameAccount(project, connection);
+        const { online } = yield* everything(project, connection);
+        if (!online) return yield* new Problem("Put your app online first, then connect this.");
+        log(project, yield* work({ where, connection, online, app: site.nameFor(project) }));
+      }
+      return null;
+    }),
+  );
+export const connectService = (project: Target, key: string, where: Where, values: { readonly [name: string]: string }) =>
+  change(project, where, (place) => services.connect(project, key, values, place));
+export const disconnectService = (project: Target, key: string, where: Where) => change(project, where, (place) => services.disconnect(project, key, place));
+
+export const limitService = (project: Target, key: string, perDay: number) => change(project, "online", (place) => services.limit(project, key, perDay, place));
+
+/** The app is leaving Hewr, and nothing it had is left in the account. The keys go too. */
+export const leave = (project: Target) =>
+  Effect.gen(function* () {
+    const connection = yield* cloudflare.current;
+    if (!connection || !existsSync(folder(project)) || site.recorded(project)?.account === undefined) return;
+    if (keeper.isThere(yield* cloudflare.scripts(connection))) yield* keeper.talk(connection, site.nameFor(project), null, "erase");
+  }).pipe(Effect.ignore);
+
+/** Which services were connected or disconnected after a moment, for the AI. Not whose account it is: that is nobody's business. */
+export const connectionsSince = (project: Target, moment: number) =>
+  history(project)
+    .filter(({ at, text }) => at > moment && /^(Connected|Disconnected) /.test(text))
+    .reverse()
+    .map(({ text }) => text.replace(/ \(.*\)/, ""));
 
 /** Connecting may show another account's name, so the answer is a fresh look. */
 export const connect = (project: Target, token: string) =>

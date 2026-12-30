@@ -19,6 +19,7 @@ const NAMES: Record<string, string> = {
   "package.json": "app settings",
   "CLAUDE.md": "project notes",
   "AGENTS.md": "project notes",
+  "hewr-ask.json": "questions for you",
 };
 
 /** `src/components/OrderList.tsx` reads as "order list": the user never sees a path. */

@@ -10,9 +10,10 @@ import { projectsDir, serverRoot } from "./env.ts";
 import * as git from "./git.ts";
 import { post } from "./hub.ts";
 import { nameFrom } from "./name.ts";
-import { mayBeOnline } from "./parts.ts";
+import { leave, mayBeOnline } from "./parts.ts";
 import { removeFolder } from "./proc.ts";
 import { previewData } from "./preview.ts";
+import { forgetPreview } from "./services.ts";
 
 export function change(project: ProjectRow, patch: ProjectPatch) {
   projects.update(project, patch);
@@ -94,9 +95,11 @@ export const forget = Effect.fnUntraced(function* (project: ProjectRow) {
   if (yield* mayBeOnline(project)) {
     return yield* new Refused({ message: "This app may still have something in your Cloudflare account. Take it offline and delete what it uses first, or put the app away instead." });
   }
+  yield* leave(project);
   yield* work.stopAll(project.id); // They still have things to say about this app.
   yield* work.hide(project.id);
   yield* copies.removeAll(project);
   projects.remove(project.id);
   yield* removeFolder(previewData(project.id));
+  forgetPreview(project.id);
 });

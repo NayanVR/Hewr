@@ -5,6 +5,9 @@ import { items, type NewItem } from "./db.ts";
 /** Everything that happens in any app or chat, under its id. Clients get a snapshot of theirs, then only deltas. */
 const hub = Effect.runSync(PubSub.unbounded<{ about: string; event: ProjectEvent }>());
 
+/** For what concerns every open app. */
+export const EVERYONE = "everyone";
+
 export const emit = (about: string, event: ProjectEvent) => void PubSub.publishUnsafe(hub, { about, event });
 
 /** Listening starts when this effect runs, not when the stream is first read, so a snapshot can be taken in between. */

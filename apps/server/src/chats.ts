@@ -1,19 +1,22 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join as joinPath } from "node:path";
-import { type About, type Chat, type ChatItem, type Project, type Provider } from "@hewr/contracts";
+import { type About, type Ask, type Chat, type ChatItem, type Project, type Provider } from "@hewr/contracts";
 import { Cause, Deferred, Effect, Semaphore, Stream } from "effect";
+import { takeAsk } from "./asks.ts";
+import { changesBetween, wantsOf } from "./cards.ts";
 import * as copies from "./copies.ts";
 import { chats, type ChatRow, items, type ProjectRow, projects, sessions, settings } from "./db.ts";
 import * as git from "./git.ts";
 import { emit, post, update } from "./hub.ts";
 import { nameFrom } from "./name.ts";
+import { connectionsSince } from "./parts.ts";
 import { closePreview, openPreview, previewFailed, previewGone, previewInstalling, restartPreview, watched } from "./preview.ts";
 import * as providers from "./providers.ts";
 import type { AgentEvent } from "./translate.ts";
 
-/** `stop`: the user asked to stop. `ended`: the chat is free again. `atWork`: its copy is the AI's now. */
-type Work = { stop: Deferred.Deferred<void>; ended: Deferred.Deferred<void>; atWork: boolean };
+/** `stop`: the user asked to stop. `ended`: the chat is free again. `atWork`: its copy is the AI's now. `ask`: what the AI wants to know. */
+type Work = { stop: Deferred.Deferred<void>; ended: Deferred.Deferred<void>; atWork: boolean; ask: Ask | null };
 /** Chats with work in progress. One message at a time in each; any number of chats at once. */
 const busy = new Map<string, Work>();
 export const isRunning = (chat: string) => busy.has(chat);
@@ -34,7 +37,7 @@ export const announce = (id: string) => {
 const holding = <A, E>(project: ProjectRow, chat: string, work: (held: Work) => Effect.Effect<A, E>) =>
   Effect.acquireUseRelease(
     Effect.sync(() => {
-      const held: Work = { stop: Deferred.makeUnsafe(), ended: Deferred.makeUnsafe(), atWork: false };
+      const held: Work = { stop: Deferred.makeUnsafe(), ended: Deferred.makeUnsafe(), atWork: false, ask: null };
       busy.set(chat, held);
       announce(project.id);
       return held;
@@ -141,7 +144,7 @@ export const send = (project: ProjectRow, chat: ChatRow, text: string, about?: A
       const base = yield* git.head(project.path);
       const news = chat.unjoined ? null : yield* newsFor(chat, project.path, base);
       chats.update(id, { unjoined: true, ...(chat.unjoined ? {} : { base }) });
-      const prompt = [news, about?.context, text].filter(Boolean).join("\n\n");
+      const prompt = [news, connectionNews(project, chat), about?.context, text].filter(Boolean).join("\n\n");
       const problem = yield* converse(project, chat, cwd, held, prompt, asked);
       if (!problem) return yield* join(project, chat, cwd, held, text);
       if (!(yield* git.hasWork(cwd, base))) chats.update(id, { unjoined: false });
@@ -191,6 +194,12 @@ const newsFor = Effect.fnUntraced(function* (chat: ChatRow, path: string, now: s
   return `(The app has changed since your last message in this chat, outside of it. Files may differ from what you remember; read them again before editing.${changes && ` Newest first:\n${changes}`})`;
 });
 
+/** The person did this on a card or the Online page, so the AI would not know. Read from the last message on, so also what was done while it worked. */
+function connectionNews(project: ProjectRow, chat: ChatRow) {
+  const done = sessions.of(chat.id).length ? connectionsSince(project, chat.updatedAt) : [];
+  return done.length ? `(From Hewr: since the last message here, the person did this. ${done.join(". ")}.)` : null;
+}
+
 /* ---------- joining: a chat's finished work becomes part of the app ---------- */
 
 /** Work joins an app in turn, so each only has to fit with what is really there. */
@@ -217,6 +226,7 @@ Fix it so that both do. This is what \`pnpm run check\` reports:\n${output}`;
 const join = (project: ProjectRow, chat: ChatRow, cwd: string, held: Work, label: string) =>
   Effect.gen(function* () {
     const { id } = chat;
+    held.ask ??= takeAsk(cwd); // Left behind when Hewr was closed halfway.
     const app = copies.appLock(project.id);
     while (true) {
       if (Deferred.isDoneUnsafe(held.stop)) return STOPPED;
@@ -227,18 +237,21 @@ const join = (project: ProjectRow, chat: ChatRow, cwd: string, held: Work, label
         if (problem) return problem;
       }
       const version = work?.moved ? yield* git.save(cwd, label) : work;
-      const joined = yield* app.withPermit(
+      const changes = yield* app.withPermit(
         Effect.gen(function* () {
           yield* git.save(project.path, git.OUTSIDE);
-          if ((yield* git.head(project.path)) !== now) return false; // The app changed under us. Again, on top of that.
+          if ((yield* git.head(project.path)) !== now) return null; // The app changed under us. Again, on top of that.
+          const before = yield* wantsOf(project.path);
           if (version) yield* git.advance(project.path, version.sha);
-          return true;
+          return changesBetween(project, before, yield* wantsOf(project.path));
         }),
       );
-      if (!joined) continue;
+      if (!changes) continue;
       yield* git.letGo(cwd, id);
       chats.update(id, { unjoined: false, base: version?.sha ?? now });
       if (version) post(id, { kind: "version", sha: version.sha, files: version.files });
+      if (changes.length) post(id, { kind: "needs", changes });
+      if (held.ask) post(id, { kind: "ask", ...held.ask });
       return null;
     }
   }).pipe(
@@ -274,6 +287,7 @@ const combine = Effect.fnUntraced(function* (project: ProjectRow, chat: ChatRow,
 /** Talks to the AI until it is done or the user stops it. Gives back what went wrong, or null. `asked`: the message this answers. */
 const converse = (project: ProjectRow, chat: ChatRow, cwd: string, held: Work, prompt: string, asked = Number.MAX_SAFE_INTEGER) =>
   Effect.gen(function* () {
+    takeAsk(cwd); // An old question, from work that was cut off.
     const known = sessions.of(chat.id);
     const choice = yield* providers.choose(chat.model ?? project.model ?? settings.get().model, known[0]?.provider);
     const speakWith = (session: string | null, seen: number) =>
@@ -285,6 +299,8 @@ const converse = (project: ProjectRow, chat: ChatRow, cwd: string, held: Work, p
   }).pipe(
     // Whichever is first ends the other, and only then does this go on: files are not saved while the AI still writes.
     Effect.raceFirst(Deferred.await(held.stop).pipe(Effect.as(STOPPED))),
+    // Always taken away, so that it never becomes part of the app.
+    Effect.ensuring(Effect.sync(() => (held.ask = takeAsk(cwd) ?? held.ask))),
   );
 
 /** About 6,000 tokens. The AI can read the app itself, so this only has to say what people wanted and what they were told. */

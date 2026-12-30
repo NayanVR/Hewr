@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { Effect } from "effect";
+import { Effect, Stream } from "effect";
 import { fakeCloudflare } from "./cloudflare.fake.ts";
 import { cleanUp, freePort } from "./fake.ts";
 
@@ -22,11 +24,29 @@ const fake = await fakeCloudflare();
 process.env.HEWR_DATA_DIR = data;
 process.env.HEWR_PROJECTS_DIR = join(home, "apps");
 process.env.HEWR_CLOUDFLARE_URL = fake.url;
+const SECRET = "EAAG-made-up-token";
+/** Stands in for WhatsApp: knows one number and one token, and repeats what it was sent when it refuses. */
+const meta = createServer((request, response) => {
+  if (request.url!.startsWith("/razorpay/")) {
+    const known = [`rzp_test_madeup12:${SECRET}`, `rzp_live_madeup12:${SECRET}`].some((pair) => request.headers.authorization === `Basic ${Buffer.from(pair).toString("base64")}`);
+    return void response.writeHead(known ? 200 : 401, { "content-type": "application/json" }).end(JSON.stringify(known ? { payment_links: [] } : { error: { description: "Authentication failed" } }));
+  }
+  const { authorization = "" } = request.headers;
+  const good = authorization === `Bearer ${SECRET}` && request.url!.startsWith("/123456?");
+  response.writeHead(good ? 200 : 400, { "content-type": "application/json" });
+  response.end(JSON.stringify(good ? { display_phone_number: "+91 98765 43210", verified_name: "Asha Repairs" } : { error: { message: `Bad token ${authorization}` } }));
+});
+await new Promise<void>((resolve) => meta.listen(0, "127.0.0.1", resolve));
+process.env.HEWR_META_URL = `http://127.0.0.1:${(meta.address() as AddressInfo).port}`;
+process.env.HEWR_RAZORPAY_URL = `${process.env.HEWR_META_URL}/razorpay`;
 const parts = await import("./parts.ts");
 const site = await import("./site.ts");
 const git = await import("./git.ts");
 const cloudflare = await import("./cloudflare.ts");
-const { openPreview, closePreview, previewState } = await import("./preview.ts");
+const keeper = await import("./keeper.ts");
+const { isRisky, rehearse } = await import("./rehearse.ts");
+const { openPreview, closePreview, previewState, restartPreview, tryNow } = await import("./preview.ts");
+const { listen } = await import("./hub.ts");
 const { killAll } = await import("./proc.ts");
 const run = Effect.runPromise;
 const KEY = "test-token-0123456789-abcdefghij";
@@ -34,6 +54,7 @@ const KEY = "test-token-0123456789-abcdefghij";
 before(() => run(cloudflare.connect(KEY)));
 after(() => {
   fake.close();
+  meta.close();
   killAll("SIGKILL");
   cleanUp(home);
   setImmediate(() => process.exit());
@@ -77,12 +98,6 @@ async function app(files: Record<string, string>) {
     project,
     change,
     needs,
-    /** As if the user had already added them. */
-    addParts() {
-      fake.things.database.set(`db-${short}`, { name: `hewr-${short}-shop-orders`, uuid: `db-${short}` });
-      fake.things.queues.set(`q-${short}`, { name: `hewr-${short}-msgs`, queue_name: `hewr-${short}-msgs`, queue_id: `q-${short}` });
-      return { db: fake.database(`db-${short}`), queue: `q-${short}` };
-    },
     script: () => [...fake.scripts.values()].find((s) => s.tags.includes(`hewr-${short}`)),
     async plan(offline = false) {
       const view = await run(parts.planSite(project, offline));
@@ -109,7 +124,7 @@ test("apps", { concurrency: true }, (t) => Promise.all([
     assert.equal(online?.url, `https://${script.id}.${fake.subdomain}.workers.dev`);
     assert.equal(online?.state, "current");
     assert.ok(script.public);
-    assert.equal(script.code, null);
+    assert.doesNotMatch(script.code!, /it broke/); // Only what counts the visits.
     const page = fake.files.get(script.files["/index.html"]!)!;
     assert.match(page.type, /^text\/html/);
     assert.match(page.content.toString(), /id="root"/);
@@ -129,43 +144,303 @@ test("apps", { concurrency: true }, (t) => Promise.all([
     assert.equal(a.script(), undefined);
     assert.equal(await run(parts.mayBeOnline(a.project)), false);
   }),
-  t.test("an app with a server: its parts, its databases, and what must not be lost", async () => {
-    const a = await app({ "server/index.ts": SERVER, [`${STEPS}/0001_orders.sql`]: FIRST });
-    await a.change("Needs", { "hewr.json": a.needs(NEEDS) });
-    assert.match((await run(parts.planSite(a.project, false))).problem!.text, /isn’t there yet: Shop orders, Msgs/);
-  
-    const { db, queue } = a.addParts();
+  t.test("a new app with a server: one yes, and the Keeper holds what people save", async () => {
+    const services = { email: { site: "api.example.com", keys: { EMAIL_KEY: { label: "API key" } } } };
+    const files = (needs: object) => ({ "hewr.json": JSON.stringify({ needs, services }) });
+    const needs = { "shop-orders": { type: "database" }, msgs: { type: "queue" } };
+    const a = await app({ "server/index.ts": SERVER, [`${STEPS}/0001_orders.sql`]: FIRST, ...files(needs) });
+    const orders = async (item?: string) => {
+      const answer = await fetch(`${fake.url}/live/${a.script()!.id}/api/orders`, item ? { method: "POST", body: JSON.stringify({ item }) } : {});
+      return ((await answer.json()) as { item: string }[]).map((order) => order.item);
+    };
+    fake.blinks = 2; // A new link.
+    const { plan, site: online } = await a.publish();
+    assert.deepEqual(plan.changes.map((c) => c.title), ["Put your app online", "Add Shop orders", "Add Msgs"]);
+    assert.ok(plan.changes.every((c) => c.cost.startsWith("Free")));
+    assert.deepEqual([online?.state, online?.steady], ["current", true]);
+    assert.deepEqual((await run(parts.status(a.project))).parts.map((p) => p.state), ["working", "working"]);
+    // Which app it is comes from us, and the app has no way to another one.
+    const { bindings } = a.script()!.metadata;
+    assert.deepEqual(bindings.find((b: any) => b.name === "KEEPER").props, { app: a.project.id.replaceAll("-", "").slice(0, 12) });
+    assert.ok(!bindings.some((b: any) => b.type === "d1" || b.type === "durable_object_namespace"));
+    assert.deepEqual(await orders("cake"), ["cake"]);
+
+    // An update keeps what is saved, and a queue that is no longer used goes.
+    await a.change("Note", { [`${STEPS}/0002_note.sql`]: "ALTER TABLE orders ADD COLUMN note TEXT", "server/index.ts": SERVER.replace(/\n.*MSGS.*/, ""), ...files({ "shop-orders": needs["shop-orders"] }) });
+    const update = await a.publish();
+    assert.deepEqual(update.plan.changes.map((c) => c.title), ["Update your app online", "Get Shop orders ready", "Remove Msgs"]);
+    assert.deepEqual(await orders("bread"), ["cake", "bread"]);
+    assert.deepEqual((await run(parts.status(a.project))).parts.map((p) => p.id), ["database.shop-orders"]);
+
+    // Taken offline it is all kept, connected services too, and it is there when the app comes back.
+    assert.equal((await run(parts.connectService(a.project, "email", "online", { EMAIL_KEY: SECRET }))).problem, null);
+    await a.publish(true);
+    const kept = await run(parts.status(a.project));
+    assert.deepEqual([kept.site, kept.parts[0]!.state], [null, "resting"]);
+    assert.equal(await run(parts.mayBeOnline(a.project)), true);
+    assert.equal((await a.publish()).plan.changes.length, 1);
+    assert.deepEqual(await orders(), ["cake", "bread"]);
+    assert.equal((await run(parts.status(a.project))).services[0]!.online, "connected");
+    assert.equal(a.script()!.secrets.EMAIL_KEY, "hewr.EMAIL_KEY.key");
+  }),
+  t.test("what must not be lost isn't, and what the app online uses stays", async () => {
+    const a = await app({ "server/index.ts": SERVER, [`${STEPS}/0001_orders.sql`]: FIRST, "hewr.json": JSON.stringify({ needs: { "shop-orders": { type: "database" }, msgs: { type: "queue" } } }) });
     const first = await a.publish();
-    assert.deepEqual(first.plan.changes.map((c) => c.danger), [false, false]);
+    assert.ok(first.plan.changes.every((c) => !c.danger));
     const { metadata, code } = a.script()!;
-    assert.deepEqual(metadata.bindings.map((b: any) => [b.type, b.name]), [["d1", "SHOP_ORDERS"], ["queue", "MSGS"]]);
+    assert.deepEqual(metadata.bindings.map((b: any) => [b.type, b.name]), [["json", "HEWR"], ["service", "KEEPER"], ["queue", "MSGS"]]);
     assert.deepEqual(metadata.assets.config.run_worker_first, ["/api/*"]);
     assert.match(code!, /it broke/);
+    const queue = [...fake.things.queues.entries()].find(([, { name }]) => name === `hewr-${site.nameFor(a.project)}-msgs`)![0];
     assert.equal(fake.consumers.get(queue)!.length, 1);
-    db.exec("INSERT INTO orders (item) VALUES ('cake')");
-  
-    // A step that could lose something is pointed out; one that fails changes nothing, online or in the database.
-    await a.change("Drop", { [`${STEPS}/0002_drop.sql`]: "DROP TABLE orders; INSERT INTO nowhere VALUES (1);" });
-    const risky = await a.plan();
-    assert.equal(risky.changes.find((c) => c.danger)?.title, "Change what is saved in Shop orders");
+    const db = (does: string, ...args: unknown[]) => run(keeper.talk<any>(cloudflare.connection()!, site.nameFor(a.project), "shop-orders", does, ...args));
+    const rows = async () => (await db("page", "orders")).rows;
+    await db("load", { tables: [], rest: [], rows: { orders: [{ item: "cake" }] } });
+
+    // A step that could lose something is refused before anything happens.
     const before = a.script();
-    assert.match((await run(parts.apply(a.project, risky.id))).problem!.text, /stays as it was/);
+    for (const sql of ["DROP TABLE orders", "ALTER TABLE orders RENAME COLUMN item TO cake", "DELETE FROM orders", "ALTER TABLE orders ADD COLUMN lost TEXT; INSERT INTO nowhere VALUES (1);"]) {
+      await a.change("Drop", { [`${STEPS}/0002_drop.sql`]: sql });
+      assert.match((await run(parts.planSite(a.project, false))).problem!.text, /already saved.* stays as it was/s, sql);
+    }
     assert.equal(a.script(), before);
-    assert.equal(db.prepare("SELECT count(*) n FROM orders").get()!.n, 1);
-  
+    assert.deepEqual(await rows(), [{ id: 1, item: "cake", seen: null }]);
+
+    // Files that don't arrive: nothing has been done to the database yet.
+    await a.change("Cut off", { [`${STEPS}/0002_drop.sql`]: "ALTER TABLE orders ADD COLUMN note TEXT", "public/new.txt": randomUUID() });
+    const cutOff = await a.plan();
+    fake.refuse = new RegExp(`${before!.id}/assets-upload-session$`);
+    const unsent = await run(parts.apply(a.project, cutOff.id));
+    fake.refuse = null;
+    assert.ok(unsent.problem);
+    assert.equal(a.script(), before);
+    assert.ok(!("note" in (await rows())[0]));
+
     // Repaired, it goes through, and is not done twice.
-    await a.change("Note", { [`${STEPS}/0002_drop.sql`]: "ALTER TABLE orders ADD COLUMN note TEXT" });
     await a.publish();
     assert.equal((await a.plan()).changes.length, 1);
     await a.change("Rewrite", { [`${STEPS}/0001_orders.sql`]: `${FIRST}!` });
     assert.match((await run(parts.planSite(a.project, false))).problem!.text, /rewritten after it went online/);
-  
-    // What the version online still uses is not removed, and stops getting messages once it no longer does.
-    await a.change("Simpler", { [`${STEPS}/0001_orders.sql`]: FIRST, "hewr.json": a.needs({ "shop-orders": "database" }) });
+
+    // What the version online still uses stays until another one has taken its place.
+    await a.change("Simpler", { [`${STEPS}/0001_orders.sql`]: FIRST, "hewr.json": a.needs({ "shop-orders": "database" }), "server/index.ts": SERVER.replace(/\n.*MSGS.*/, "") });
     assert.equal((await run(parts.status(a.project))).parts.find((p) => p.id === "queue.msgs")?.state, "online");
     await a.publish();
-    assert.equal((await run(parts.status(a.project))).parts.find((p) => p.id === "queue.msgs")?.state, "leaving");
+    assert.equal((await run(parts.status(a.project))).parts.length, 1);
     assert.equal(fake.consumers.get(queue)!.length, 0);
+    assert.equal((await rows()).length, 1);
+  }),
+  t.test("how an app is used: who came, what they did and what went wrong, and nobody can be recognised", async () => {
+    const code = `export default { async fetch(request, env) {
+      const { pathname } = new URL(request.url);
+      if (pathname.endsWith("broken")) throw new Error("no luck with " + env.EMAIL_KEY);
+      return new Response(null, { status: pathname.endsWith("bad") ? 400 : pathname.includes("/down") ? 503 : 200 });
+    } }`;
+    const actions = { "POST /api/orders": "Placed an order", "POST /api/orders/*/paid": "Marked as paid" };
+    const services = { email: { site: "api.example.com", keys: { EMAIL_KEY: { label: "API key" } } } };
+    const a = await app({ "server/index.ts": code, "hewr.json": JSON.stringify({ needs: {}, services, actions }) });
+    assert.equal(await run(parts.used(a.project)), null);
+    await a.publish();
+    await run(parts.connectService(a.project, "email", "online", { EMAIL_KEY: SECRET }));
+    const script = a.script()!;
+    assert.match(fake.files.get(script.files["/index.html"]!)!.content.toString(), /sendBeacon.*<\/body>/s);
+    const open = (ip: string, agent: string, from = "", origin = `https://${script.id}.test`) =>
+      script.worker!("/api/_hewr", { method: "POST", headers: { origin, "cf-connecting-ip": ip, "user-agent": agent }, body: JSON.stringify({ from }) });
+    assert.equal((await open("1.1.1.1", "iPhone Mobile", "https://www.instagram.com/p/asha")).status, 204);
+    await open("1.1.1.1", "iPhone Mobile");
+    await open("2.2.2.2", "Macintosh");
+    await open("3.3.3.3", "Macintosh", "", "https://evil.example"); // Another website, pretending.
+    await open("4.4.4.4", "Macintosh", "not an address");
+    const post = (path: string) => script.worker!(path, { method: "POST" });
+    for (const path of ["/api/orders", "/api/orders", "/api/orders/ravi@example.com/paid", "/api/orders/bad", "/api/other", "/api/down/ravi"]) await post(path);
+    await assert.rejects(post("/api/broken"));
+    await sleep(2_300);
+    const used = (await run(parts.used(a.project)))!;
+    assert.equal(used.days.length, 30);
+    assert.deepEqual([used.days.at(-1)!.people, used.days.at(-1)!.visits], [2, 3]);
+    assert.deepEqual([used.did, used.on, used.from], [[{ name: "Placed an order", n: 2 }, { name: "Marked as paid", n: 1 }], [{ name: "phone", n: 2 }, { name: "computer", n: 1 }], [{ name: "instagram.com", n: 1 }]]);
+    assert.deepEqual(used.wrong.map(({ what, said, n }) => [what, said, n]).sort(), [["POST /api/broken", "no luck with •••", 1], ["POST /api/down", "Answered 503", 1]]);
+    const { sql } = fake.kept.getByName(site.nameFor(a.project)).ctx.storage;
+    const all = JSON.stringify(["used", "seen", "wrong"].map((table) => sql.exec(`SELECT * FROM ${table}`).toArray()));
+    for (const secret of ["1.1.1.1", "ravi", "Macintosh", "/p/asha"]) assert.ok(!all.includes(secret), secret);
+    // The same person once more is not another one, and tomorrow's secret is a new one.
+    await run(Effect.promise(() => fake.kept.getByName(site.nameFor(a.project)).note({ day: "9999-01-01", counts: { visits: 1 }, people: ["1.1.1.1 iPhone Mobile"], wrong: [] })));
+    assert.equal(sql.exec("SELECT * FROM seen").toArray().length, 1);
+    for (const bad of [{ "/api/orders": "x" }, { "POST /api/orders?id=1": "x" }, { "POST /api/x": "" }]) {
+      await a.change("Bad", { "hewr.json": JSON.stringify({ needs: {}, actions: bad }) });
+      assert.match((await run(parts.status(a.project))).problem?.text ?? "", /can’t read the list/);
+    }
+  }),
+  t.test("a service's keys go to the app online, survive an update, and show up nowhere else", async () => {
+    const services = { whatsapp: { for: "Says when a repair is ready." }, email: { site: "api.example.com", keys: { EMAIL_KEY: { label: "API key" } } } };
+    const a = await app({ "server/index.ts": "export default { fetch: () => new Response('hi') }", "hewr.json": JSON.stringify({ needs: {}, services }) });
+    const { id } = a.project;
+    const states = async () => (await run(parts.status(a.project))).services.map((s) => [s.key, s.known, s.online, s.preview]);
+    const good = { WHATSAPP_PHONE_ID: "123456", WHATSAPP_TOKEN: ` ${SECRET} ` };
+    assert.deepEqual(await states(), [["whatsapp", true, "offline", false], ["email", false, "offline", false]]);
+    assert.match((await run(parts.connectService(a.project, "whatsapp", "online", good))).problem!.text, /online first/);
+
+    await a.publish();
+    assert.deepEqual((await states()).map((s) => s[2]), ["needed", "needed"]);
+    const wrong = `${SECRET}-wrong`;
+    const refused = (await run(parts.connectService(a.project, "whatsapp", "online", { ...good, WHATSAPP_TOKEN: wrong }))).problem!;
+    assert.match(refused.text, /didn’t accept/);
+    assert.ok(!JSON.stringify(refused).includes(SECRET));
+    assert.match((await run(parts.connectService(a.project, "email", "online", {}))).problem!.text, /API key is empty/);
+    assert.deepEqual(a.script()!.secrets, {});
+
+    const view = await run(parts.connectService(a.project, "whatsapp", "online", { ...good, SOMETHING_ELSE: "x" }));
+    assert.equal(view.problem, null);
+    assert.deepEqual(a.script()!.secrets, { WHATSAPP_PHONE_ID: "123456", WHATSAPP_TOKEN: "hewr.WHATSAPP_TOKEN.key" }); // The app never has the key itself.
+    assert.deepEqual(view.services[0]!.limit, { perDay: 100, today: 0 });
+    assert.equal((await run(parts.limitService(a.project, "whatsapp", 30))).services[0]!.limit!.perDay, 30);
+    assert.ok(!JSON.stringify(view).includes(SECRET));
+    const kept = join(data, "parts", id);
+    for (const file of readdirSync(kept, { withFileTypes: true })) if (file.isFile()) assert.ok(!readFileSync(join(kept, file.name), "utf8").includes(SECRET), file.name);
+
+    await a.change("Something new", { "public/robots.txt": "User-agent: *" });
+    await a.publish();
+    assert.deepEqual((await states()).map((s) => s[2]), ["connected", "needed"]);
+    assert.doesNotMatch((await a.plan(true)).changes[0]!.effect, /connected again/);
+    await run(parts.disconnectService(a.project, "whatsapp", "online"));
+    assert.deepEqual(a.script()!.secrets, {});
+
+    // Payments: which keys are for real is said, and those are kept out of the preview.
+    await a.change("Payments", { "hewr.json": JSON.stringify({ needs: {}, services: { razorpay: { for: "Takes payments." } } }) });
+    await a.publish();
+    const pay = (kind: string, where: "online" | "preview", secret = SECRET) =>
+      run(parts.connectService(a.project, "razorpay", where, { RAZORPAY_KEY_ID: `rzp_${kind}_madeup12`, RAZORPAY_KEY_SECRET: secret }));
+    assert.match((await pay("live", "preview")).problem!.text, /take real money/);
+    assert.match((await pay("live", "online", "wrong")).problem!.text, /didn’t accept/);
+    assert.match((await pay("other", "online")).problem!.text, /starts with rzp_live_/);
+    assert.equal((await pay("test", "preview")).services[0]!.preview, true);
+    assert.match((await pay("test", "online")).services[0]!.whose, /nobody really pays/);
+    assert.equal((await pay("live", "online")).services[0]!.whose, "real payments");
+    assert.deepEqual(a.script()!.secrets, { RAZORPAY_KEY_ID: "rzp_live_madeup12", RAZORPAY_KEY_SECRET: "hewr.RAZORPAY_KEY_SECRET.key" });
+    for (const file of readdirSync(kept, { withFileTypes: true })) if (file.isFile()) assert.ok(!readFileSync(join(kept, file.name), "utf8").includes(SECRET), file.name);
+
+    // A list that can't be right is refused, never taken to mean "nothing".
+    for (const bad of [{ email: { keys: { path: { label: "x" } } } }, { a: { keys: { SAME_KEY: { label: "x" } } }, b: { keys: { SAME_KEY: { label: "x" } } } }]) {
+      await a.change("Bad", { "hewr.json": JSON.stringify({ needs: {}, services: bad }) });
+      assert.match((await run(parts.status(a.project))).problem?.text ?? "", /can’t read the list/);
+    }
+    await a.change("Clash", { "hewr.json": JSON.stringify({ needs: { "email-key": { type: "database" } }, services }) });
+    assert.match((await run(parts.status(a.project))).problem?.detail ?? "", /both a key and a part/);
+  }),
+  t.test("the preview shows what would be sent, sends it only with keys of its own, and keeps those out of the app", async () => {
+    // Another company: remembers what reached it.
+    const reached: string[] = [];
+    const company = createServer((request, response) => {
+      let body = "";
+      request.on("data", (chunk) => (body += chunk)).on("end", () => (reached.push(`${request.url} ${request.headers.authorization} ${body}`), response.end('{"real":true}')));
+    }).listen(0, "127.0.0.1");
+    await new Promise((resolve) => company.once("listening", resolve));
+    const site = `127.0.0.1:${(company.address() as AddressInfo).port}`;
+    const list = (site: string) => JSON.stringify({ needs: {}, services: { email: { label: "Email", site, keys: { EMAIL_KEY: { label: "API key" }, EMAIL_ID: { label: "Account", open: true } } } } });
+    const code = `export default { async fetch(request, env) {
+      const kind = new URL(request.url).pathname.split("/").pop();
+      if (kind === "key") return Response.json([env.EMAIL_KEY, env.EMAIL_ID, "KEEPER" in env]);
+      if (kind === "broken") throw new Error("no " + env.EMAIL_ID);
+      const url = kind === "other" ? "http://127.0.0.1:1/x" : "http://${site}/send?key=" + env.EMAIL_KEY;
+      const answer = await fetch(url, { method: "POST", headers: { authorization: "Basic " + btoa(env.EMAIL_ID + ":" + env.EMAIL_KEY), "content-type": "application/json" }, body: JSON.stringify({ to: "asha@example.com", subject: "Your bill" }) });
+      return Response.json([answer.status, await answer.json()]);
+    } }`;
+    const a = await app({ "server/index.ts": code, "hewr.json": list(site) });
+    const target = { ...a.project, port: await freePort() };
+    const url = `http://127.0.0.1:${target.port}/api/`;
+    const ask = async (what: string) => (await (await fetch(url + what)).json()) as any[];
+    const told: any[] = [];
+    const listening = await run(Effect.scoped(Effect.gen(function* () {
+      const events = yield* listen(a.project.id);
+      yield* openPreview(target);
+      assert.deepEqual(yield* Effect.promise(() => ask("key")), ["hewr.EMAIL_KEY.key", "preview", false]);
+      const [status, answer] = yield* Effect.promise(() => ask("send"));
+      assert.equal(status, 200);
+      assert.match(answer.id, /^preview_/);
+      yield* events.pipe(Stream.filter((event) => event.t === "shown"), Stream.take(1), Stream.runForEach((event) => Effect.sync(() => told.push(event))));
+      return true;
+    })));
+    assert.ok(listening);
+    assert.deepEqual(told, [{ t: "shown", shown: { label: "Email", to: "asha@example.com", text: "Your bill" } }]);
+    assert.equal(reached.length, 0);
+
+    // With keys: the app still only has the stand-in, and the company gets the real one. No other address does.
+    const values = { EMAIL_KEY: SECRET, EMAIL_ID: "shop-7-account" };
+    assert.equal((await run(parts.connectService(a.project, "email", "preview", values))).services[0]!.preview, true);
+    await run(restartPreview(target));
+    assert.deepEqual(await ask("key"), ["hewr.EMAIL_KEY.key", "shop-7-account", false]);
+    assert.deepEqual(await ask("send"), [200, { real: true }]);
+    assert.deepEqual(reached, [`/send?key=${SECRET} Basic ${Buffer.from(`shop-7-account:${SECRET}`).toString("base64")} {"to":"asha@example.com","subject":"Your bill"}`]);
+    assert.equal((await ask("other"))[0], 403);
+    for (let sent = 1; sent < 20; sent++) assert.equal((await ask("send"))[0], 200);
+    assert.equal((await ask("send"))[0], 429);
+    assert.equal(reached.length, 20);
+    company.close();
+
+    const socket = new WebSocket(`ws://127.0.0.1:${target.port}`, "vite-hmr");
+    const heard = new Promise<string>((resolve) => (socket.onmessage = ({ data: text }) => /"error"/.test(String(text)) && resolve(String(text))));
+    await new Promise((resolve, reject) => ((socket.onopen = resolve), (socket.onerror = reject)));
+    await fetch(`${url}broken`);
+    assert.match(await heard, /no •••/);
+    // Something the server uses and nobody was told about is a mistake to repair, not a key that is silently missing.
+    const missed = new Promise<string>((resolve) => (socket.onmessage = ({ data: text }) => /does not list/.test(String(text)) && resolve(String(text))));
+    await a.change("Unlisted", { "server/index.ts": `${code} // env.SMS_KEY` });
+    assert.match(await missed, /env\.SMS_KEY/);
+    socket.close();
+
+    await run(parts.disconnectService(a.project, "email", "preview"));
+    closePreview(a.project.id);
+  }),
+  t.test("an app does things by itself: what is due, once, and how it went", async () => {
+    const code = `export default {
+      fetch: () => new Response("hi"),
+      async scheduled({ cron }, env) {
+        if (cron === "bills") throw new Error("no " + (env.EMAIL_KEY ?? "key"));
+        await env.SHOP_ORDERS.prepare("INSERT INTO orders (item) VALUES (?)").bind(cron).run();
+        return "1 sent";
+      },
+    };`;
+    const list = (schedules: object) => JSON.stringify({ needs: { "shop-orders": { type: "database" } }, schedules, services: { email: { keys: { EMAIL_KEY: { label: "Key" } } } } });
+    const both = { reminders: { at: "18:00", zone: "Asia/Kolkata" }, bills: { label: "Monthly bills", at: "09:15", date: 1, zone: "America/New_York" } };
+    const a = await app({ "server/index.ts": code, [`${STEPS}/0001_orders.sql`]: FIRST, "hewr.json": list(both) });
+    const seen = async () => (await run(parts.status(a.project))).schedules.map((s) => [s.key, s.online, s.last?.state ?? null]);
+    assert.deepEqual(await seen(), [["reminders", "offline", null], ["bills", "offline", null]]);
+
+    // No timer left in the account: the app is online, the page says what is missing, and updating again finishes it.
+    fake.timersLeft = 0;
+    const plan = await a.plan();
+    assert.match(plan.changes.find((c) => c.id === "schedules")!.effect, /Reminders, Monthly bills/);
+    const full = await run(parts.apply(a.project, plan.id));
+    fake.timersLeft = 5;
+    assert.match(full.problem!.text, /room for five/);
+    assert.equal(full.site?.state, "behind");
+    assert.ok(full.site?.url);
+    assert.deepEqual((await seen()).map((s) => s[1]), ["waiting", "waiting"]);
+    await a.publish();
+    assert.deepEqual(a.script()!.timers, ["*/15 * * * *"]);
+    assert.deepEqual(await seen(), [["reminders", "on", null], ["bills", "on", null]]);
+
+    // The very code that went online, woken at different moments.
+    const wake = (time: string) => a.script()!.wake!(Date.parse(time));
+    const made = async () => (await run(keeper.talk<any>(cloudflare.connection()!, a.project.id.replaceAll("-", "").slice(0, 12), "shop-orders", "page", "orders"))).rows.length;
+    await wake("2026-12-29T18:00:00Z"); // Six in the evening, but in London.
+    assert.equal(await made(), 0);
+    await wake("2026-12-29T12:30:00Z");
+    await wake("2026-12-29T12:30:00Z"); // Cloudflare does this now and then.
+    assert.equal(await made(), 1);
+    await wake("2027-07-01T13:15:00Z"); // Summer time in New York.
+    const { schedules } = await run(parts.status(a.project));
+    assert.deepEqual(schedules.map((s) => [s.last?.state, s.last?.said]), [["done", "1 sent"], ["failed", "no key"]]);
+    await wake("2027-01-01T13:15:00Z"); // An hour early in winter.
+    assert.equal((await run(parts.status(a.project))).schedules[1]!.last?.at, Date.parse("2027-07-01T13:15:00Z"));
+
+    await a.change("Not any more", { "hewr.json": list({}) });
+    await a.publish();
+    assert.deepEqual(a.script()!.timers, []);
+    for (const bad of [{ x: { at: "09:07" } }, { x: { at: "09:00", zone: "Mars/Base" } }, { x: { at: "09:00", days: ["Mon"] } }, { X: { at: "09:00" } }]) {
+      await a.change("Bad", { "hewr.json": list(bad) });
+      assert.match((await run(parts.status(a.project))).problem?.detail ?? "", /schedules\./);
+    }
   }),
   t.test("the preview runs the server too, and follows it as it changes", async () => {
     const a = await app({});
@@ -209,6 +484,24 @@ test("apps", { concurrency: true }, (t) => Promise.all([
   }),
 ]).then(() => {}));
 
+// Not among the others: only two previews stay open at once, and those use both.
+test("in the preview, it does what it would do by itself when asked", async () => {
+  const code = `export default { fetch: async (r, env) => Response.json((await env.SHOP_ORDERS.prepare("SELECT item FROM orders").all()).results), async scheduled({ cron }, env) {
+    if (cron === "bills") throw new Error("it broke");
+    await env.SHOP_ORDERS.prepare("INSERT INTO orders (item) VALUES (?)").bind(cron).run();
+    return "1 sent";
+  } };`;
+  const a = await app({ "server/index.ts": code, [`${STEPS}/0001_orders.sql`]: FIRST, "hewr.json": JSON.stringify({ needs: { "shop-orders": { type: "database" } }, schedules: { reminders: { at: "18:00" }, bills: { at: "hourly" } } }) });
+  const target = { ...a.project, port: await freePort() };
+  await assert.rejects(run(tryNow(a.project.id, "reminders")), /isn’t running yet/);
+  await run(openPreview(target));
+  assert.deepEqual(await run(tryNow(a.project.id, "reminders")), { worked: true, said: "1 sent" });
+  assert.deepEqual(await (await fetch(`http://127.0.0.1:${target.port}/api/`)).json(), [{ item: "reminders" }]);
+  assert.deepEqual(await run(tryNow(a.project.id, "bills")), { worked: false, said: "it broke" });
+  assert.equal((await run(tryNow(a.project.id, "nothing"))).worked, false);
+  closePreview(a.project.id);
+});
+
 test("an app that doesn't build leaves what is online alone, and cut-off publishing is noticed", async () => {
   const a = await app({});
   await a.change("Broken", { "src/App.tsx": "export default (" });
@@ -234,9 +527,110 @@ test("an app that doesn't build leaves what is online alone, and cut-off publish
   assert.equal((await a.publish()).site?.state, "current");
 });
 
+test("an update that changes what is saved needs a yes, can be undone, and one that doesn't work puts the old one back", async () => {
+  const a = await app({ "server/index.ts": SERVER.replace(/\n.*MSGS.*/, ""), [`${STEPS}/0001_orders.sql`]: FIRST, "hewr.json": JSON.stringify({ needs: { "shop-orders": { type: "database" } } }) });
+  const orders = async (item?: string) => {
+    const answer = await fetch(`${fake.url}/live/${a.script()!.id}/api/orders`, item ? { method: "POST", body: JSON.stringify({ item }) } : {});
+    return ((await answer.json()) as { item: string }[]).map((order) => order.item);
+  };
+  const live = () => a.script()!.tags.find((tag) => tag.startsWith("version-"));
+  await a.publish();
+  const first = live();
+  await orders("cake");
+  await orders("bread");
+  assert.deepEqual((await run(parts.status(a.project))).moments, []);
+
+  await a.change("Loud", { [`${STEPS}/0002_loud.sql`]: "UPDATE orders SET item = upper(item) WHERE item = 'cake'" });
+  const plan = await a.plan();
+  assert.deepEqual([plan.approve, plan.changes[1]!.title, plan.changes[1]!.danger], ["Go ahead anyway", "Change one thing saved in Shop orders", true]);
+  assert.deepEqual(await orders(), ["cake", "bread"]); // Only tried on a copy.
+  await run(parts.apply(a.project, plan.id));
+  assert.deepEqual(await orders("tea"), ["CAKE", "bread", "tea"]);
+
+  // Back to before it: the version from then, and what was saved then. And forward again.
+  const back = async (at: number) => {
+    const { plan, problem } = await run(parts.planBack(a.project, at));
+    assert.equal(problem, null, JSON.stringify(problem));
+    assert.deepEqual([plan!.approve, plan!.changes.length, plan!.changes[0]!.danger], ["Go back", 1, true]);
+    const view = await run(parts.apply(a.project, plan!.id));
+    assert.equal(view.problem, null, JSON.stringify(view.problem));
+    await sleep(100); // The Keeper starts over with it.
+    return view;
+  };
+  const { at } = (await run(parts.status(a.project))).moments[0]!;
+  const second = live();
+  const { site: older, moments } = await back(at);
+  assert.equal(older?.state, "behind");
+  assert.equal(live(), first);
+  assert.deepEqual(await orders(), ["cake", "bread"]);
+  assert.deepEqual(moments.map(({ what }) => what), ["Before you went back", "Before an update"]);
+  await back(moments[0]!.at);
+  assert.equal(live(), second);
+  assert.deepEqual(await orders(), ["CAKE", "bread", "tea"]);
+  assert.match((await run(parts.planBack(a.project, 1))).problem!.text, /can’t go back/);
+
+  // A new version that only gives errors: the one before is back by itself, and nothing saved is gone.
+  fake.ill = "made-to-fail";
+  await a.change("Ill", { "server/index.ts": `${SERVER.replace(/\n.*MSGS.*/, "")}\nconsole.log("made-to-fail");`, [`${STEPS}/0003_note.sql`]: "ALTER TABLE orders ADD COLUMN note TEXT" });
+  const ill = await run(parts.apply(a.project, (await a.plan()).id));
+  fake.ill = null;
+  assert.match(ill.problem!.text, /put the one from before back/);
+  assert.equal(ill.site?.state, "behind");
+  assert.equal(live(), second);
+  assert.deepEqual(await orders("soup"), ["CAKE", "bread", "tea", "soup"]);
+  assert.equal((await a.publish()).site?.state, "current");
+});
+
+test("the rehearsal: what it lets through, what it counts, and what it refuses", async () => {
+  const tables = [
+    { name: "customers", sql: "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, code TEXT UNIQUE)" },
+    { name: "orders", sql: "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer INTEGER REFERENCES customers(id) ON DELETE CASCADE, total REAL, photo BLOB)" },
+    { name: "tags", sql: "CREATE TABLE tags (word TEXT PRIMARY KEY, n INTEGER) WITHOUT ROWID" },
+    { name: "log", sql: "CREATE TABLE log (said TEXT, size INTEGER GENERATED ALWAYS AS (length(said)))" },
+  ];
+  const rows: Record<string, object[]> = {
+    customers: [{ id: 1, name: "Asha", code: "a" }, { id: 7, name: "Ravi", code: null }, { id: 9, name: "Ravi", code: "c" }],
+    orders: [{ id: 1, customer: 1, total: 10, photo: { base64: "AAEC" } }, { id: 2, customer: 7, total: 2.5, photo: null }],
+    tags: [{ word: "x", n: 1 }, { word: "y", n: null }],
+    log: [{ said: "hi", size: 2 }, { said: "hi", size: 2 }],
+  };
+  const read: string[] = [];
+  const source = {
+    schema: Effect.succeed({ tables, rest: [{ sql: "CREATE INDEX by_customer ON orders (customer)" }] }),
+    page: ({ name }: { name: string }, from: number | null) => Effect.sync(() => (read.push(name), { rows: rows[name]!.slice(from ?? 0, (from ?? 0) + 1), next: (from ?? 0) + 1 < rows[name]!.length ? (from ?? 0) + 1 : null })),
+  };
+  const attempt = (...sql: string[]) => run(rehearse("Orders", sql.map((sql, at) => ({ name: `000${at}_x.sql`, sql, hash: "" })), source).pipe(Effect.catch(({ message, detail }) => Effect.succeed(`${message} ${detail}`))));
+  const outside = join(home, "outside.sqlite");
+  const [plain, added, rebuilt, changed, ...refused] = await Promise.all([
+    attempt("CREATE TABLE notes (id INTEGER PRIMARY KEY) -- the end"),
+    attempt("ALTER TABLE orders ADD COLUMN note TEXT NOT NULL DEFAULT ''", "INSERT INTO customers (name) VALUES ('Mia')"),
+    attempt("CREATE TABLE o2 (id INTEGER PRIMARY KEY, customer INTEGER, total REAL, photo BLOB, paid INTEGER); INSERT INTO o2 SELECT *, 0 FROM orders; DROP TABLE orders; ALTER TABLE o2 RENAME TO orders"),
+    attempt("UPDATE customers SET name = 'R' WHERE name = 'Ravi'", "UPDATE tags SET n = 0 WHERE n IS NULL"),
+    attempt("DELETE FROM customers WHERE id = 1"), // Takes the order along.
+    attempt("PRAGMA defer_foreign_keys = ON; CREATE TABLE c2 (id INTEGER PRIMARY KEY, name TEXT, code TEXT); INSERT INTO c2 SELECT * FROM customers; DROP TABLE customers; ALTER TABLE c2 RENAME TO customers"),
+    attempt("ALTER TABLE orders DROP COLUMN total"),
+    attempt("CREATE UNIQUE INDEX one ON customers (name)"),
+    attempt("CREATE TABLE l2 (said TEXT, kind TEXT NOT NULL); INSERT INTO l2 SELECT said, 'x' FROM log; DROP TABLE log; ALTER TABLE l2 RENAME TO log"),
+    attempt(`ATTACH '${outside}' AS o; CREATE TABLE o.x (y)`),
+    attempt(`UPDATE tags SET n = 1; COMMIT; VACUUM INTO '${outside}'`),
+  ]);
+  assert.deepEqual([plain, added, rebuilt, changed], [0, 0, 0, 3]);
+  const [cascade, emptied, dropped, twice, required, ...files] = refused as string[];
+  assert.match(cascade!, /lose 2 things .*orders: 1 rows lost/s);
+  assert.match(emptied!, /orders: 2 rows lost/); // Dropping a table takes along what hangs on it.
+  assert.match(dropped!, /Gone: orders\.total/);
+  assert.match(twice!, /doesn’t work with what people have already saved.*UNIQUE/s);
+  assert.match(required!, /log\.kind|Gone: log/);
+  for (const said of files) assert.match(said, /attach/i);
+  assert.ok(!existsSync(outside));
+  read.length = 0;
+  await attempt("ALTER TABLE orders ADD COLUMN note TEXT");
+  assert.deepEqual([...new Set(read)], ["orders"]);
+});
+
 test("only what can lose something counts as risky", () => {
-  const risky = (sql: string) => site.isRisky({ name: "", hash: "", sql });
-  for (const sql of ["DROP TABLE a", "delete from a", "UPDATE a SET b = 1", "INSERT OR REPLACE INTO a VALUES (1)", "ALTER TABLE a DROP COLUMN b"]) assert.ok(risky(sql), sql);
-  for (const sql of ["CREATE TABLE a (b REFERENCES c ON DELETE CASCADE ON UPDATE SET NULL)", "ALTER TABLE a ADD COLUMN b", "INSERT INTO a VALUES (1)"]) assert.ok(!risky(sql), sql);
+  const risky = (sql: string) => isRisky({ name: "", hash: "", sql });
+  for (const sql of ["DROP TABLE a", "delete from a", "UPDATE a SET b = 1", "INSERT OR REPLACE INTO a VALUES (1)", "ALTER TABLE a DROP COLUMN b", "alter table a rename to b", "ALTER TABLE a RENAME COLUMN b TO c"]) assert.ok(risky(sql), sql);
+  for (const sql of ["CREATE TABLE a (b REFERENCES c ON DELETE CASCADE ON UPDATE SET NULL)", "ALTER TABLE a ADD COLUMN b", "INSERT INTO a VALUES (1)", "INSERT INTO a VALUES ('Please update it''s address') -- replace later"]) assert.ok(!risky(sql), sql);
 });
 

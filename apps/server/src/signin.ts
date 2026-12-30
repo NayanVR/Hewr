@@ -14,7 +14,7 @@ const PORT = 8976;
 export const START = `http://localhost:${PORT}/`;
 const BACK = `${START}callback`;
 /** Exactly what was ticked for Hewr at Cloudflare. `offline_access` lets Hewr stay connected. */
-const SCOPE = "workers-scripts.admin d1.write queues.write workers-r2.write account-settings.read offline_access";
+const SCOPE = "workers-scripts.admin queues.write workers-r2.write account-settings.read offline_access";
 const PATIENCE = 10 * 60_000;
 
 type Answer = { code: string; tell: (text: string) => void };

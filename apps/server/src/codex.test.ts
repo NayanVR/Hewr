@@ -76,6 +76,7 @@ test("the real Codex builds, remembers, and cannot leave the app", { skip: !find
     [{ patch: `*** Begin Patch\n*** Add File: ${join(home, "data/evil")}\n+hello\n*** End Patch` }],
     [{ text: "All done." }],
     [{ text: "I remember." }],
+    [{ text: "I heard." }],
     { status: 429, error: { type: "usage_limit_reached", message: "The usage limit has been reached", resets_at: 2_000_000_000 } },
   ]);
   t.after(openai.close);
@@ -84,9 +85,9 @@ test("the real Codex builds, remembers, and cannot leave the app", { skip: !find
     `model_provider = "fake"\n[model_providers.fake]\nname = "fake"\nbase_url = "${openai.url}"\nwire_api = "responses"\nrequires_openai_auth = false\n[mcp_servers.mine]\ncommand = "should-not-start"\n`,
   );
   if (process.platform === "win32") await Effect.runPromise(guard);
-  const talk = async (session: string | null, prompt: string) => {
+  const talk = async (session: string | null, prompt: string, wishes = "WRITE-IN-GUJARATI") => {
     const events: AgentEvent[] = [];
-    await Effect.runPromise(Stream.runForEach(run({ cwd, session, prompt, model: "gpt-6-luna", wishes: "WRITE-IN-GUJARATI" }), (event) => Effect.sync(() => events.push(event))));
+    await Effect.runPromise(Stream.runForEach(run({ cwd, session, prompt, model: "gpt-6-luna", wishes }), (event) => Effect.sync(() => events.push(event))));
     return events;
   };
   const events = await talk(null, "make a shop");
@@ -108,6 +109,11 @@ test("the real Codex builds, remembers, and cannot leave the app", { skip: !find
   const again = await talk(session.t === "session" ? session.id : null, "bigger");
   assert.deepEqual(again.at(-1), { t: "end", problem: null });
   assert.match(JSON.stringify(openai.requests.at(-1)), /make a shop[^]*bigger/);
+  const rules = () => JSON.stringify(openai.requests.at(-1)).split("the builder inside Hewr").length - 1;
+  assert.equal(rules(), 1, "the same rules are not sent twice");
+  await talk(session.t === "session" ? session.id : null, "blue", "WRITE-IN-HINDI");
+  assert.match(JSON.stringify(openai.requests.at(-1)), /bigger[^]*WRITE-IN-HINDI[^]*blue/, "a chat that goes on hears what changed");
+  assert.equal(rules(), 2);
 
   const limited = (await talk(null, "more")).at(-1)!;
   assert.equal(limited.t === "end" && limited.problem?.code, "limit", JSON.stringify(limited));

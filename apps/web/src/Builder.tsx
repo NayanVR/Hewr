@@ -12,7 +12,7 @@ import { Chat } from "./Chat.tsx";
 import { Composer } from "./Composer.tsx";
 import { ModelSelect } from "./ModelSelect.tsx";
 import { Online } from "./Online.tsx";
-import { Preview } from "./Preview.tsx";
+import { NotSent, Preview } from "./Preview.tsx";
 import { Bar } from "./Sidebar.tsx";
 import { chatOf, isReady, isRunning, refreshParts, useApp } from "./store.ts";
 import { Versions } from "./Versions.tsx";
@@ -106,6 +106,11 @@ export function Builder() {
       context: `The preview reported this error:\n${error}`,
     });
 
+  const fixOnline = (context: string) => {
+    useApp.setState({ page: "build" });
+    void send("Something went wrong for people using the app online. Please find out why and fix it.", { label: "Problems online", context: `Errors in the app online, newest first:\n${context}` });
+  };
+
   return (
     <div
       ref={root}
@@ -124,7 +129,7 @@ export function Builder() {
         <main key={page} className="sheet flex min-h-0 flex-1 flex-col">
           <Bar />
           <div className="flex-1 overflow-y-auto">
-            <div className="mx-auto max-w-xl animate-in px-6 pt-8 pb-16 duration-300 fade-in-0 slide-in-from-bottom-2">{page === "online" ? <Online /> : page === "versions" ? <Versions /> : <AppSettings />}</div>
+            <div className="mx-auto max-w-xl animate-in px-6 pt-8 pb-16 duration-300 fade-in-0 slide-in-from-bottom-2">{page === "online" ? <Online onFix={fixOnline} /> : page === "versions" ? <Versions /> : <AppSettings />}</div>
           </div>
         </main>
       )}
@@ -203,6 +208,7 @@ export function Builder() {
             </IconButton>
           </Bar>
           <Preview key={reloads} ref={frame} phone={phone} />
+          <NotSent />
           {error && !running && (
             <div role="alert" className="flex items-center gap-3 border-t py-2 pr-2 pl-4 font-medium text-destructive">
               <span className="flex-1">Something in your app isn’t working.</span>

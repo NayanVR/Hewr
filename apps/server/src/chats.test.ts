@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Effect } from "effect";
-import { chats, connect, copyOf, follow, git, newProject, readIn, run, sessions } from "./harness.ts";
+import { chats, connect, copyOf, follow, git, home, newProject, readIn, run, sessions } from "./harness.ts";
 
 /** Two chats with their windows, as if someone looks at both. */
 async function twoChats(files?: Record<string, string>) {
@@ -179,5 +179,81 @@ test("switching between Claude and Codex in one chat: each is told what it misse
   await run(window.api["chat.update"]({ chat, model: null }));
   await run(window.api["chat.send"]({ chat, text: "again" }));
   await view.until("Codex to answer", () => view.texts().at(-1) === "Codex got: again");
+  await window.close();
+});
+
+test("a message that changes what the app needs leaves a card in its own chat, and only there", async () => {
+  const { id, window, one, two, first, second, send, done } = await twoChats();
+  const cards = (seen: typeof one) => seen.events.flatMap((event) => (event.t === "item" && event.item.kind === "needs" ? [event.item.changes.map((c) => `${c.id} ${c.change}: ${c.name}`)] : []));
+  // The stand-in Claude writes its message to the file it names.
+  const list = (needs: object, services: object) => JSON.stringify({ needs, services, by: "file:hewr.json now" });
+  const orders = { orders: { type: "database", label: "Orders" } };
+  await send(first, list(orders, { whatsapp: { for: "Says when it is ready." } }));
+  await done(one, "needs");
+  assert.deepEqual(cards(one), [["database.orders added: Orders", "service.whatsapp added: WhatsApp"]]);
+  assert.deepEqual(one.kinds().slice(-2), ["version", "needs"]);
+
+  await send(first, "file:other.txt"); // Nothing about needs, so no card.
+  await done(one, "version", 2);
+  assert.equal(cards(one).length, 1);
+
+  // Steps only matter once people's information is online.
+  const step = (name: string, sql: string) => `${sql}; -- file:server/migrations/orders/${name}`;
+  await send(first, step("0001_a.sql", "CREATE TABLE a (b)"));
+  await done(one, "version", 3);
+  assert.equal(cards(one).length, 1);
+  mkdirSync(join(home, "data/parts", id), { recursive: true });
+  writeFileSync(join(home, "data/parts", id, "site.json"), JSON.stringify({ account: "a", url: null, sha: "x", at: 1 }));
+  await send(first, step("0002_b.sql", "ALTER TABLE a ADD c"));
+  await done(one, "needs", 2);
+  await send(first, step("0003_c.sql", "DROP TABLE a"));
+  await done(one, "needs", 3);
+  assert.deepEqual(cards(one).slice(1), [["database.orders grown: Orders"], ["database.orders risky: Orders"]]);
+
+  const timed = (at: string) => JSON.stringify({ needs: orders, schedules: { bills: { at, zone: "Asia/Kolkata" } }, by: "file:hewr.json now" });
+  await send(first, timed("09:00"));
+  await done(one, "needs", 4);
+  await send(first, timed("10:00"));
+  await done(one, "needs", 5);
+  assert.deepEqual(cards(one).slice(3), [["service.whatsapp dropped: WhatsApp", "schedule.bills added: Bills"], ["schedule.bills changed: Bills"]]);
+
+  // A list nobody can read announces nothing.
+  await send(first, "not a list file:hewr.json now");
+  await done(one, "version", 8);
+  assert.equal(cards(one).length, 5);
+  assert.equal(cards(two).length, 0);
+  assert.ok(second);
+  await window.close();
+});
+
+test("a question from the AI becomes a form in the chat, and never part of the app", async () => {
+  const { id, path, window, one, first, send, done } = await twoChats();
+  const asked = () => one.events.flatMap((event) => (event.t === "item" && event.item.kind === "ask" ? [event.item] : []));
+  await send(first, JSON.stringify({ title: "Your shop", questions: [{ ask: "What is it called?" }], by: "file:hewr-ask.json now" }));
+  await done(one, "ask");
+  assert.deepEqual(asked().map(({ title, questions }) => [title, questions.map(({ ask }) => ask)]), [["Your shop", ["What is it called?"]]]);
+  assert.equal(one.kinds().at(-1), "ask"); // Last, under the message and what it changed.
+  assert.equal(existsSync(join(path, "hewr-ask.json")), false);
+  assert.equal(existsSync(join(copyOf(first), "hewr-ask.json")), false);
+
+  // Stopped halfway: nothing is asked, and the file does not stay behind as unfinished work.
+  await send(first, '{"title":"Never","steps":["slow"],"by":"file:hewr-ask.json now"}');
+  await one.until("the file", () => existsSync(join(copyOf(first), "hewr-ask.json")));
+  await run(window.api["chat.stop"]({ chat: first }));
+  await done(one, "stopped");
+  assert.equal(existsSync(join(copyOf(first), "hewr-ask.json")), false);
+  assert.equal(chats.get(first)?.unjoined, false);
+
+  // What was connected since is told once, without whose account it is.
+  mkdirSync(join(home, "data/parts", id), { recursive: true });
+  writeFileSync(join(home, "data/parts", id, "log.jsonl"), `${JSON.stringify({ at: Date.now(), text: "Connected WhatsApp (Asha, +91 98)", detail: null })}\n`);
+  await send(first, "file:b.txt");
+  await done(one, "version", 2); // The first was the test app's list of packages.
+  assert.match(readIn(path, "b.txt"), /the person did this\. Connected WhatsApp\.\)/);
+  await send(first, "file:c.txt");
+  await done(one, "version", 3);
+  assert.doesNotMatch(readIn(path, "c.txt"), /WhatsApp/);
+  assert.equal(asked().length, 1);
+  assert.equal(existsSync(join(path, "hewr-ask.json")), false);
   await window.close();
 });

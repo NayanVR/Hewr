@@ -7,7 +7,7 @@ import { localServer } from "./local.mjs";
 import { hasServer, loadVite } from "./server.mjs";
 
 const root = process.cwd();
-const [, , port, data] = process.argv;
+const [, , port, data, keys] = process.argv;
 const vite = await loadVite(root);
 
 // Prepared up front. Found later, a package makes Vite rebuild React mid-session, and the app crashes until it reloads.
@@ -15,11 +15,17 @@ const { dependencies = {} } = createRequire(join(root, "package.json"))("./packa
 const include = ["lucide-react", "clsx", "tailwind-merge", "class-variance-authority"].filter((d) => d in dependencies);
 
 /** Only Hewr can download things, so it is asked to. */
+let answered = () => {};
 const runtime = () =>
   new Promise((resolve, reject) => {
-    process.once("message", ({ path, error }) => (path ? resolve(path) : reject(new Error(error))));
+    answered = ({ path, error }) => (path ? resolve(path) : reject(new Error(error)));
     process.send("server");
   });
+process.on("message", async (message) => {
+  if (!message.run) return answered(message);
+  const { id, run } = message;
+  process.send({ id, ...(await local.run(run).catch((error) => ({ state: "failed", said: error.message }))) });
+});
 
 let local = null;
 const ID = "/@hewr/bridge";
@@ -41,7 +47,8 @@ const server = await vite.createServer({
       configureServer({ middlewares, watcher, ws }) {
         void local?.dispose(); // Vite starts over when its own settings change.
         const report = (message) => ws.send({ type: "error", err: { message, stack: "" } });
-        local = localServer({ vite, root, data, runtime, report });
+        const show = (shown) => process.send({ shown });
+        local = localServer({ vite, root, port, data, keys, runtime, report, show });
         middlewares.use(local.handle);
         let soon;
         watcher.on("all", (_event, file) => {

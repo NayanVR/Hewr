@@ -6,11 +6,13 @@ import { VList, type VListHandle } from "virtua";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { api, attempt } from "./api.ts";
+import { AskForm, isAnswer } from "./Ask.tsx";
+import { Needs } from "./Needs.tsx";
 import { isRunning, loadOlder, useApp } from "./store.ts";
 
 type Of<K extends ChatItem["kind"]> = Extract<ChatItem, { kind: K }>;
 type Row = Exclude<ChatItem, { kind: "step" }> | { id: number; kind: "steps"; steps: Of<"step">[] };
-type Send = (text: string, about?: About | null) => Promise<boolean>;
+export type Send = (text: string, about?: About | null) => Promise<boolean>;
 
 /** Runs of steps read as one line. Untouched rows keep their identity, so they do not re-render. */
 function toRows(items: readonly ChatItem[]): Row[] {
@@ -38,12 +40,14 @@ export function Chat({ onSend }: { onSend: Send }) {
   const undone = useMemo(() => new Set(items.flatMap((i) => (i.kind === "restored" && i.undid ? [i.undid] : []))), [items]);
   const lastAsked = items.findLast((i) => i.kind === "user");
   const last = rows.at(-1);
+  const lastNeeds = rows.findLast((row) => row.kind === "needs");
+  const parts = useApp((s) => s.parts); // A card grows when its state is known.
   // Between steps there is nothing on screen that moves; say that work is still going on.
   const quiet = running && !(last?.kind === "steps" && last.steps.at(-1)?.state === "running");
 
   useLayoutEffect(() => {
     if (atEnd.current) list.current?.scrollToIndex(rows.length, { align: "end" });
-  }, [rows, quiet]);
+  }, [rows, quiet, parts]);
 
   const onScroll = async (offset: number) => {
     const { scrollSize = 0, viewportSize = 0 } = list.current ?? {};
@@ -66,6 +70,15 @@ export function Chat({ onSend }: { onSend: Send }) {
             <Steps steps={row.steps} />
           ) : row.kind === "version" ? (
             <Version item={row} undone={undone.has(row.sha)} running={running} />
+          ) : row.kind === "needs" ? (
+            <Needs item={row} latest={row === lastNeeds} />
+          ) : row.kind === "ask" ? (
+            <AskForm
+              item={row}
+              reply={items.some((i) => i.kind === "user" && i.id > row.id && isAnswer(i, row)) ? "answered" : lastAsked && lastAsked.id > row.id ? "passed" : null}
+              running={running}
+              onSend={onSend}
+            />
           ) : row.kind === "problem" ? (
             <Problem item={row} retry={row === last && lastAsked && !running ? () => onSend(lastAsked.text) : undefined} />
           ) : (

@@ -1,4 +1,4 @@
-import type { Chat, ChatItem, ListedProject, PartsView, PreviewState, Project, ProjectEvent, SetupStatus } from "@hewr/contracts";
+import type { Chat, ChatItem, ListedProject, PartsView, PreviewState, Project, ProjectEvent, SetupStatus, Shown } from "@hewr/contracts";
 import { toast } from "sonner";
 import { create } from "zustand";
 import { api, attempt, watchProject } from "./api.ts";
@@ -11,6 +11,8 @@ export type OpenProject = {
   items: readonly ChatItem[];
   more: boolean;
   preview: PreviewState;
+  /** What the preview would have sent, newest last. */
+  shown?: readonly Shown[];
 };
 
 /** What the open app shows beside the sidebar. */
@@ -85,7 +87,11 @@ export function applyEvent(open: OpenProject | null, event: ProjectEvent): OpenP
     case "chats":
       return { ...open, chats: event.chats };
     case "preview":
-      return { ...open, preview: event.preview };
+      return { ...open, preview: event.preview, ...(event.preview.phase === "ready" ? {} : { shown: [] }) };
+    case "parts":
+      return open;
+    case "shown":
+      return { ...open, shown: [...(open.shown ?? []), event.shown].slice(-3) };
   }
 }
 
@@ -133,7 +139,8 @@ function follow(id: string) {
       if (ended) return;
       set((s) => ({ open: applyEvent(s.open, event) }));
       // The sidebar draws every app from the list, so the open one is kept up to date there too.
-      if (event.t !== "item" && event.t !== "text" && event.t !== "preview")
+      if (event.t === "parts") return void refreshParts(id);
+      if (event.t !== "item" && event.t !== "text" && event.t !== "preview" && event.t !== "shown")
         set(({ open, projects }) => ({ projects: projects?.map((p) => (p.id === open?.project.id ? { ...p, ...open.project, chats: open.chats } : p)) ?? null }));
     },
     () => {

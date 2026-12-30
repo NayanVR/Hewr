@@ -41,8 +41,10 @@ export const freePort = () =>
 // Says hello and writes its message to made.txt, or to x with "file:x". Asked by Hewr to combine two versions it keeps both,
 // unless the app has a file called "stubborn"; asked to repair an app that fails its check it writes fixed.txt.
 // It has never heard of the session "lost". Asked to be "slow", it stays busy until it is stopped, noting what happens to it.
-const CLAUDE = `const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
+const CLAUDE = `const { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } = require("node:fs");
+const { dirname } = require("node:path");
 if (process.argv[2] === "auth") { console.log('{"loggedIn":true,"subscriptionType":"max"}'); process.exit(); }
+if (process.argv[2] === "--help") { console.log("--system-prompt-snapshot <on|off>"); process.exit(); }
 const say = (line) => console.log(JSON.stringify(line));
 const stream = (event) => say({ type: "stream_event", event });
 const prompt = readFileSync(0, "utf8");
@@ -61,7 +63,10 @@ if (prompt.includes("conflict markers")) {
   for (const [, clash] of prompt.matchAll(/^- (.+)$/gm))
     if (!existsSync("stubborn")) writeFileSync(clash, readFileSync(clash, "utf8").replace(/^(<{7}|={7}|>{7}).*\\n/gm, ""));
 } else if (prompt.includes("do not work together")) writeFileSync("fixed.txt", "");
-else writeFileSync(file, prompt);
+else {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, prompt);
+}
 writeFileSync("node_modules/claude-args.json", JSON.stringify(process.argv)); // Where git does not look.
 if (prompt.includes("slow")) {
   setInterval(() => {}, 1000);

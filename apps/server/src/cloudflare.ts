@@ -5,7 +5,7 @@ import { Effect, Option, Schema } from "effect";
 import { dataDir } from "./env.ts";
 import { explain, Problem } from "./problem.ts";
 
-/** The user's own Cloudflare account. What an app keeps things in is only looked at here: OpenTofu changes that, through a checked plan. */
+/** The user's own Cloudflare account, one request at a time. What may be asked of it, and when, is decided in parts.ts and site.ts. */
 
 const Connection = Schema.Struct({
   token: Schema.String,
@@ -19,6 +19,10 @@ export type Connection = typeof Connection.Type;
 /** Tests point this at a fake. */
 export const apiUrl = process.env.HEWR_CLOUDFLARE_URL ?? "https://api.cloudflare.com/client/v4";
 export const loginUrl = process.env.HEWR_CLOUDFLARE_URL ? `${process.env.HEWR_CLOUDFLARE_URL}/oauth2` : "https://dash.cloudflare.com/oauth2";
+/** Where an app or the Keeper answers. Only tests have it somewhere else than its address says. */
+export const reach = (url: string) => (process.env.HEWR_CLOUDFLARE_URL ? url.replace(/^https:\/\/([^.]+)\.[^/]+/, `${apiUrl}/live/$1`) : url);
+/** Between two tries at something that takes Cloudflare a moment. */
+export const PACE = process.env.HEWR_CLOUDFLARE_URL ? 10 : 1_500;
 /** Hewr as Cloudflare knows it. Not a secret: a desktop app can't keep one, so none was made. */
 export const CLIENT = "66ef4fa9b6fbf3b467066bdc4e840517";
 
@@ -172,22 +176,32 @@ const buckets = Effect.fnUntraced(
   Effect.catch((problem) => (/\b10042\b/.test(problem.detail) ? Effect.succeed([]) : Effect.fail(problem))),
 );
 
-export type Found = { kind: PartKind; name: string; cloudId: string };
+/** What Cloudflare keeps for an app by itself. Databases are in the Keeper. */
+type Kind = Exclude<PartKind, "database">;
+export type Found = { kind: Kind; name: string; cloudId: string };
 
 /** What really exists, by name. */
 export const list = Effect.fnUntraced(function* ({ token, account }: Connection, prefix: string) {
   const root = `/accounts/${account}`;
-  const [databases, queues, files] = yield* Effect.all(
-    [paged(token, `${root}/d1/database`), paged(token, `${root}/queues`), buckets(token, `${root}/r2/buckets`, prefix)],
+  const [queues, files] = yield* Effect.all(
+    [paged(token, `${root}/queues`), buckets(token, `${root}/r2/buckets`, prefix)],
     { concurrency: "unbounded" },
   );
   const found: Found[] = [
-    ...databases.map((d) => ({ kind: "database" as const, name: d.name, cloudId: d.uuid })),
     ...queues.map((q) => ({ kind: "queue" as const, name: q.queue_name, cloudId: q.queue_id })),
     ...files.map((b) => ({ kind: "files" as const, name: b.name, cloudId: b.name })),
   ];
   return found.filter((f) => typeof f.name === "string" && f.name.startsWith(prefix));
 });
+
+const PLACES: Record<Kind, string> = { queue: "/queues", files: "/r2/buckets" };
+/** Makes a place for an app and gives back how Cloudflare calls it. */
+export const make = Effect.fnUntraced(function* (to: Connection, kind: Kind, name: string) {
+  const made = yield* inAccount(to, PLACES[kind], { method: "POST", body: kind === "queue" ? { queue_name: name } : { name }, seconds: 60 });
+  return String(kind === "queue" ? made.queue_id : name);
+});
+/** Deletes it, with everything in it. */
+export const unmake = (to: Connection, kind: Kind, id: string) => inAccount(to, `${PLACES[kind]}/${id}`, { method: "DELETE", seconds: 60 });
 
 /* ---------- the app itself: a Worker, which is a website and perhaps a server ---------- */
 
@@ -220,28 +234,38 @@ export const sendFiles = Effect.fnUntraced(function* (to: Connection, script: st
   return pass;
 });
 
-/** Puts a new version of the Worker live, all at once. Gives back what its code can be called for: "fetch", "queue". */
-export const putScript = Effect.fnUntraced(function* (to: Connection, script: string, metadata: object, code: string | null) {
+/** Puts a new version of the Worker live, all at once. The first piece of code is the one that starts. Gives back what it can be called for: "fetch", "queue". */
+export const putScript = Effect.fnUntraced(function* (to: Connection, script: string, metadata: object, code: (readonly [name: string, text: string])[]) {
   const form = new FormData();
-  form.append("metadata", new Blob([JSON.stringify({ ...metadata, ...(code === null ? {} : { main_module: "server.js" }) })], { type: "application/json" }));
-  if (code !== null) form.append("server.js", new File([code], "server.js", { type: "application/javascript+module" }));
+  form.append("metadata", new Blob([JSON.stringify({ ...metadata, ...(code[0] ? { main_module: code[0][0] } : {}) })], { type: "application/json" }));
+  for (const [name, text] of code) form.append(name, new File([text], name, { type: "application/javascript+module" }));
   const result = yield* inAccount(to, `/workers/scripts/${script}`, { method: "PUT", body: form, seconds: 120 });
   return (result?.handlers ?? []) as string[];
 });
 export const deleteScript = (to: Connection, script: string) => inAccount(to, `/workers/scripts/${script}`, { method: "DELETE" });
 
 /** Gives the Worker its public address. An account that never had one gets a name first; an existing name is never changed. */
-export const makePublic = Effect.fnUntraced(function* (to: Connection, script: string, newName: string) {
+export const makePublic = Effect.fnUntraced(function* (to: Connection, script: string) {
   const known = yield* inAccount(to, "/workers/subdomain").pipe(
     Effect.catch((problem) => (/\b(10007|10063)\b/.test(problem.detail) ? Effect.succeed(null) : Effect.fail(problem))),
   );
-  const { subdomain } = known?.subdomain ? known : yield* inAccount(to, "/workers/subdomain", { method: "PUT", body: { subdomain: newName } });
+  const { subdomain } = known?.subdomain ? known : yield* inAccount(to, "/workers/subdomain", { method: "PUT", body: { subdomain: `hewr-${crypto.randomUUID().slice(0, 8)}` } });
   yield* inAccount(to, `/workers/scripts/${script}/subdomain`, { method: "POST", body: { enabled: true, previews_enabled: false } });
   return `https://${script}.${subdomain}.workers.dev`;
 });
 
-export const query = (to: Connection, database: string, sql: string) =>
-  Effect.map(inAccount(to, `/d1/database/${database}/query`, { method: "POST", body: { sql }, seconds: 60 }), (results) => (results?.[0]?.results ?? []) as any[]);
+/** The names of the keys kept with an app. Cloudflare never gives back what is in them. */
+export const secrets = (to: Connection, script: string) =>
+  Effect.flatMap(inAccount(to, `/workers/scripts/${script}/secrets`), (all) =>
+    Array.isArray(all) ? Effect.succeed(all.map(({ name }) => String(name))) : Effect.fail(new Problem(ODD, "/secrets: no list")),
+  );
+export const putSecret = (to: Connection, script: string, name: string, text: string) =>
+  inAccount(to, `/workers/scripts/${script}/secrets`, { method: "PUT", body: { name, text, type: "secret_text" }, seconds: 30 });
+export const deleteSecret = (to: Connection, script: string, name: string) => inAccount(to, `/workers/scripts/${script}/secrets/${name}`, { method: "DELETE" });
+
+/** The moments at which Cloudflare wakes the app. */
+export const setTimers = (to: Connection, script: string, timers: string[]) =>
+  inAccount(to, `/workers/scripts/${script}/schedules`, { method: "PUT", body: timers.map((cron) => ({ cron })), seconds: 30 });
 
 /** Makes a queue hand its messages to the Worker, or stop doing so. */
 export const deliver = Effect.fnUntraced(function* (to: Connection, queue: string, script: string, wanted: boolean) {

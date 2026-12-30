@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -218,7 +218,7 @@ test("settings reach Claude, and an app's own come first", async () => {
     await seen.until("the version", () => seen.kinds().filter((kind) => kind === "version").length > before && !seen.isRunning());
     const args: string[] = JSON.parse(readFileSync(join(copy, "node_modules/claude-args.json"), "utf8"));
     const after = (flag: string) => (args.includes(flag) ? args[args.indexOf(flag) + 1]! : null);
-    return { model: after("--model"), prompt: after("--append-system-prompt")! };
+    return { model: after("--model"), prompt: after("--append-system-prompt")!, snapshot: after("--system-prompt-snapshot") };
   };
   const plain = await argsFor("one");
   assert.equal(plain.model, null);
@@ -231,6 +231,7 @@ test("settings reach Claude, and an app's own come first", async () => {
   const both = await argsFor("three");
   assert.equal(both.model, "opus");
   assert.match(both.prompt, /Write in Gujarati[^]*Prices in rupees/);
+  assert.equal(both.snapshot, "off", "a chat that goes on hears about it too");
 
   // The window was told, and working on an app that was put away brought it back.
   const latest = seen.events.findLast((event) => event.t === "project")!;
@@ -261,14 +262,14 @@ test("an app with something online is not removed", async () => {
   const window = await connect();
   const folder = join(home, "data/parts", id);
   mkdirSync(folder, { recursive: true });
-  writeFileSync(
-    join(folder, "terraform.tfstate"),
-    JSON.stringify({ resources: [{ type: "cloudflare_d1_database", name: "orders", instances: [{ attributes: { account_id: "a" } }] }] }),
-  );
+  writeFileSync(join(folder, "site.json"), JSON.stringify({ account: "a", url: "x", sha: "b", at: 1 }));
   const refused = await run(Effect.flip(window.api["projects.forget"]({ id })));
   assert.match(refused.message, /Cloudflare/);
+  // Offline now, but what people saved in it is still there.
+  writeFileSync(join(folder, "site.json"), JSON.stringify({ account: "a", url: null, sha: null, at: 1, offline: true }));
+  assert.match((await run(Effect.flip(window.api["projects.forget"]({ id })))).message, /Cloudflare/);
   assert.ok(projects.get(id));
-  writeFileSync(join(folder, "terraform.tfstate"), JSON.stringify({ resources: [] }));
+  rmSync(join(folder, "site.json"));
   await run(window.api["projects.forget"]({ id }));
   assert.equal(projects.get(id), undefined);
   await window.close();

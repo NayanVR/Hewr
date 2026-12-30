@@ -4,10 +4,10 @@ import * as work from "./chats.ts";
 import { setApiKey } from "./claude.ts";
 import { chats, items, projects, settings } from "./db.ts";
 import * as git from "./git.ts";
-import { listen } from "./hub.ts";
+import { EVERYONE, listen } from "./hub.ts";
 import * as parts from "./parts.ts";
 import * as providers from "./providers.ts";
-import { previewState, watch } from "./preview.ts";
+import { previewState, tryNow, watch } from "./preview.ts";
 import { exec } from "./proc.ts";
 import * as apps from "./projects.ts";
 
@@ -32,6 +32,10 @@ const finish = <A, E>(change: Effect.Effect<A, E>) =>
   Effect.forkDetach(change, { startImmediately: true }).pipe(Effect.flatMap(Fiber.join));
 
 const orBug = <A>(change: Effect.Effect<A, Refused | git.GitFailed>) => Effect.catchTag(change, "GitFailed", Effect.die);
+
+/** The preview reads its keys when it starts. */
+const retry = (project: Parameters<typeof work.reshow>[0], where: "online" | "preview") =>
+  where === "preview" ? Effect.forkDetach(work.reshow(project)) : Effect.void;
 
 const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
 
@@ -69,7 +73,7 @@ export const handlers = Api.toLayer({
         const latest = all.filter((c) => !c.archived).sort((a, b) => b.updatedAt - a.updatedAt)[0];
         const chat = wanted ? all.find((c) => c.id === wanted)?.id : (latest?.id ?? work.create(project));
         if (!chat) return yield* new Refused({ message: "This chat is no longer in Hewr." });
-        const events = yield* listen(id, chat); // Before reading, so nothing falls between.
+        const events = yield* listen(id, chat, EVERYONE); // Before reading, so nothing falls between.
         yield* watch(id, () => work.showingRuns(id));
         yield* Effect.forkDetach(work.show(project, chat), { startImmediately: true });
         if (chats.get(chat)?.unread) {
@@ -122,11 +126,22 @@ export const handlers = Api.toLayer({
   "parts.status": ({ id }) => load(id).pipe(Effect.flatMap((project) => parts.status(project))),
   "parts.plan": ({ id, remove }) => load(id).pipe(Effect.flatMap((project) => finish(parts.plan(project, remove)))),
   "site.plan": ({ id, offline }) => load(id).pipe(Effect.flatMap((project) => finish(parts.planSite(project, offline)))),
+  "site.used": ({ id }) => load(id).pipe(Effect.flatMap(parts.used)),
+  "site.back": ({ id, at }) => load(id).pipe(Effect.flatMap((project) => finish(parts.planBack(project, at)))),
   "parts.approve": ({ id, planId }) => load(id).pipe(Effect.flatMap((project) => finish(parts.apply(project, planId)))),
   "parts.history": ({ id }) => load(id).pipe(Effect.map(parts.history)),
   "parts.connect": ({ id, token }) => load(id).pipe(Effect.flatMap((project) => finish(parts.connect(project, token)))),
   "parts.signIn": ({ id }) => load(id).pipe(Effect.flatMap((project) => finish(parts.signIn(project, (url) => Effect.runFork(exec(opener, [url])))))),
   "parts.disconnect": ({ id }) => load(id).pipe(Effect.flatMap((project) => parts.disconnect(project))),
+
+  "services.connect": ({ id, service, where, values }) =>
+    load(id).pipe(Effect.flatMap((project) => finish(parts.connectService(project, service, where, values).pipe(Effect.tap(() => retry(project, where)))))),
+  "services.disconnect": ({ id, service, where }) =>
+    load(id).pipe(Effect.flatMap((project) => finish(parts.disconnectService(project, service, where).pipe(Effect.tap(() => retry(project, where)))))),
+
+  "services.limit": ({ id, service, perDay }) => load(id).pipe(Effect.flatMap((project) => finish(parts.limitService(project, service, perDay)))),
+
+  "schedules.try": ({ id, schedule }) => load(id).pipe(Effect.flatMap(() => tryNow(id, schedule))),
 
   "preview.restart": ({ id }) => load(id).pipe(Effect.flatMap((project) => finish(work.reshow(project)))),
 });

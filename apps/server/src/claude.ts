@@ -99,10 +99,27 @@ const HANDS = `Use the file tools to read, search, write and edit. The shell onl
 
 // Enough to build, nothing that reaches outside the project. Anything else is refused without a prompt.
 const TOOLS = "Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch";
-const ALLOWED = ["Bash(pnpm add *)", "Bash(pnpm remove *)", "Bash(pnpm install)", "Bash(pnpm run check)", "WebSearch"];
+const ALLOWED = ["Bash(pnpm add *)", "Bash(pnpm remove *)", "Bash(pnpm install)", "Bash(pnpm run check)", "WebSearch", "WebFetch"];
+// Pages on the internet, for how other companies' services work. Not what else runs on this computer.
+// ponytail: names can't have wildcards here, so other devices on the network can be asked for a page. Close those too once Claude can.
+const CLOSED = ["localhost", "127.0.0.1", "[::1]", "0.0.0.0"].map((name) => `WebFetch(domain:${name})`);
 
 /** Hewr's own folder holds the user's keys. `//` is how Claude writes an absolute path, with `c/` for the C: drive. */
 export const keysOf = (dir: string) => `//${dir.replace(/^([a-z]):/i, (_, drive: string) => drive.toLowerCase()).replaceAll("\\", "/").replace(/^\//, "")}/**`;
+
+/**
+ * Claude keeps the instructions a chat began with, so an older chat would never hear about what Hewr learned since, or what the
+ * person changed in Settings. This has it read them again. A Claude that is too old to know the switch doesn't need it.
+ */
+const FRESH = "--system-prompt-snapshot";
+let knowsFresh: boolean | null = null;
+const freshRules = Effect.fnUntraced(function* (bin: string[]) {
+  if (knowsFresh === null) {
+    const { code, out } = yield* exec(bin[0]!, [...bin.slice(1), "--help"], { env: claudeEnv() });
+    if (code === 0) knowsFresh = out.includes(FRESH);
+  }
+  return knowsFresh ? [FRESH, "off"] : [];
+});
 
 // ponytail: one process per message, about a second of start-up each; keep one open with
 // --input-format stream-json if that second turns out to matter.
@@ -125,14 +142,14 @@ export const run = (options: Run): Stream.Stream<AgentEvent> =>
         "--permission-prompts", "none",
         "--tools", TOOLS,
         "--allowed-tools", ALLOWED.join(","),
-        "--disallowed-tools", `Read(${keysOf(dataDir)}),Edit(${keysOf(dataDir)})`,
+        "--disallowed-tools", [`Read(${keysOf(dataDir)})`, `Edit(${keysOf(dataDir)})`, ...CLOSED].join(","),
         // The user's personal hooks, plugins and servers are for their terminal, not for this.
         "--setting-sources", "project",
         "--strict-mcp-config",
         "--disable-slash-commands",
         "--append-system-prompt", [VOICE, HANDS, options.wishes].filter(Boolean).join("\n\n"),
         ...(options.model ? ["--model", options.model] : []),
-        ...(options.session ? ["--resume", options.session] : []),
+        ...(options.session ? ["--resume", options.session, ...(yield* freshRules(bin))] : []),
       ];
       const child = yield* Effect.acquireRelease(
         Effect.sync(() => start(bin[0], [...bin.slice(1), ...args], { cwd: options.cwd, env: claudeEnv(), stdio: ["pipe", "pipe", "pipe"] })),

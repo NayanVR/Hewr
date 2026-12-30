@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import type { Ref } from "react";
 import { Button } from "@/components/ui/button";
 import { api, attempt } from "./api.ts";
@@ -9,6 +10,30 @@ const WAIT = {
   installing: { cuts: 0, text: "Getting everything your app needs" },
   starting: { cuts: 1, text: "Starting your app" },
 } as const;
+
+/** What the app wanted to send. In the preview it is shown here instead, so people see that it works and nobody gets a message. */
+export function NotSent() {
+  const shown = useApp((s) => s.open?.shown);
+  if (!shown?.length) return null;
+  return (
+    <div role="status" className="flex items-start gap-3 border-t py-2 pr-2 pl-4">
+      <div className="min-w-0 flex-1 py-1">
+        <p className="font-medium">Not really sent, because this is the preview</p>
+        <ul className="text-muted-foreground">
+          {shown.map(({ label, to, text }, index) => (
+            <li key={index} className="line-clamp-2 break-words">
+              {[label, to && `to ${to}`].filter(Boolean).join(" ")}
+              {text && `: ${text}`}
+            </li>
+          ))}
+        </ul>
+      </div>
+      <Button variant="ghost" size="icon" aria-label="Hide this" onClick={() => useApp.setState((s) => (s.open ? { open: { ...s.open, shown: [] } } : s))}>
+        <X />
+      </Button>
+    </div>
+  );
+}
 
 export function Preview({ ref, phone }: { ref: Ref<HTMLIFrameElement>; phone: boolean }) {
   const { phase, url, error } = useApp((s) => s.open!.preview);
