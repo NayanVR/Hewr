@@ -3,8 +3,9 @@ import { Effect } from "effect";
 import { readSteps, type Step, type Timed } from "../runtime/server.mjs";
 import type { ProjectRow } from "./db.ts";
 import { keyOf, kindOf, nameOf, type Need, readNeeds, readSchedules, readServices } from "./needs.ts";
+import { isRisky } from "./rehearse.ts";
 import { labelOf } from "./services.ts";
-import { isRisky, recorded } from "./site.ts";
+import { recorded } from "./site.ts";
 
 /**
  * What a finished message changed about what the app needs, for a card in the chat that caused it. Hewr works it out from the

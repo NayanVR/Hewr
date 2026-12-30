@@ -189,7 +189,7 @@ WhatsApp, payments, email: `"services": { "whatsapp": { "for": "Tells customers 
 ### Cards in the chat
 
 When a message is joined, `cards.ts` compares `hewr.json` and the database steps just before and just after, and posts what changed
-in that chat: something new, something dropped, another time for something it does by itself, a database that grew, or one that could lose what is saved. It is worked out from
+in that chat: something new, something dropped, another time for something it does by itself, a database that grew, or one where saved things change. It is worked out from
 the app, not from what the AI says. The chat item holds only what changed; `Needs.tsx` draws today's state from the same data and
 the same pieces as the Online page, so doing it in one place shows in both. The AI never writes the screen itself.
 
@@ -224,7 +224,8 @@ Tokens run out, so everything takes its connection from `cloudflare.current`, wh
 
 ```
 site.plan  →  a clean copy of the app as it is now  →  check parts and databases  →  build  →  the user reads it
-→  approve  →  add what is missing  →  files  →  database steps  →  the server, live in one go  →  wait until the link is steady (`site.ts`)
+→  approve  →  add what is missing  →  files  →  note a moment to go back to  →  database steps  →  the server, live in one go
+→  wait until the link is steady, or put the old version back (`site.ts`)
 ```
 
 An app is one Cloudflare Worker with a `workers.dev` address: the built website, plus `server/index.ts` if there is one,
@@ -240,9 +241,22 @@ API directly. `/api/_hewr` is answered by `around.mjs` and says which version is
   10 ms (error 1102). Checking a password takes about 23 ms there. Measured 2026-12-28: at 8 sign-ins a second it went well
   for 400, then about one in five failed. The preview doesn't enforce this. More than 100,000 PBKDF2 rounds is always refused.
 - **Databases move by steps**, `server/migrations/<key>/0001_name.sql`. Each runs once, whole or not at all, noted in the
-  database's own `_hewr_steps`. One that was rewritten after it ran stops publishing, and so does one that
-  could remove, rename or overwrite something once the app is online (`isRisky`). Files are sent before a database is touched,
-  so a bad connection never leaves the old app on changed tables.
+  database's own `_hewr_steps`. One that was rewritten after it ran stops publishing.
+  Files are sent before a database is touched, so a bad connection never leaves the old app on changed tables.
+
+### An update can't lose data
+
+- **Steps are tried on a copy first** (`rehearse.ts`), on this computer, so it costs nothing of what an account may do in a day. All that was
+  saved is compared with what is there afterwards. A row, column or table that is gone stops the update, and so does a step that fails on what is saved. Values that
+  change are counted, and the person has to agree. Steps that could change something are tried once more just before the real thing.
+- **The steps are the AI's, so they run in a process of their own** (`runtime/rehearse.mjs`) that is stopped after two minutes and can't open
+  another file: SQLite's own limit `attach = 0`. The copy is a file without a name and disappears with the process.
+- **Every update of an app in the Keeper notes a moment first**: how everything saved was, and which version was online. Going back to it puts both
+  back, after a yes, and notes a moment itself. Cloudflare keeps them for 30 days. Older apps with D1 don't have this.
+- **The build that is online is kept** in `~/.hewr/parts/<id>/live`. When the next one answers with nothing but errors for half a minute, this one goes back and what
+  people saved stays: steps only add, so the old version can always work with it. No answer at all changes nothing: that may be the internet here.
+  It sees a server that doesn't start or can't reach its data, not a mistake further inside.
+- `isRisky` searches the words of a step. That is only for the card in the chat.
 
 `server.test.ts` and `chats.test.ts` run whole sessions over RPC with the stand-in Claude, Codex and Vite from `fake.ts`. `codex.test.ts`
 runs the real Codex, if there is one, against the pretend OpenAI in `codex.fake.ts`. `parts.test.ts`

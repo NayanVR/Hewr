@@ -86,8 +86,9 @@ const enter = Effect.fnUntraced(function* (to: Connection) {
 /** What it takes for a new link to work everywhere. Until then Cloudflare says now and then that there is nothing there. */
 const steady = (to: Connection) => {
   let good = 0;
+  const get = letIn(to, knock<number>(to, { does: "version" }));
   return Effect.gen(function* () {
-    const version = yield* knock<number>(to, { does: "version" });
+    const version = yield* get;
     good = version >= VERSION ? good + 1 : 0;
     if (good < 5) return yield* new Problem("", "Not steady yet");
   }).pipe(
@@ -128,18 +129,22 @@ const knock = <A>(to: Connection, question: Question): Effect.Effect<A, Problem>
   });
 const REFUSED = "Keeper: ";
 
-/** Asks the Keeper something about an app, or about one of its databases. Everything it can be asked may be asked twice. */
-export const talk = Effect.fnUntraced(function* <A = null>(to: Connection, app: string, key: string | null, does: string, ...args: unknown[]) {
-  if (!known(to)) yield* enter(to);
-  const ask = knock<A>(to, { app, key: key ?? undefined, does, args });
+/** Makes a new key, once, when someone took this computer's away or it was made for another Keeper. */
+const letIn = <A>(to: Connection, ask: Effect.Effect<A, Problem>) => {
   let entered = false;
-  return yield* ask.pipe(
-    Effect.tapError((problem) => {
-      // Someone took this computer's key away, or it was made for another Keeper.
-      if (entered || !/: 403 /.test(problem.detail)) return Effect.void;
+  return ask.pipe(
+    Effect.tapError(({ detail }) => {
+      if (entered || !/: 403 /.test(detail)) return Effect.void;
       entered = true;
       return enter(to);
     }),
+  );
+};
+
+/** Asks the Keeper something about an app, or about one of its databases. Everything it can be asked may be asked twice. */
+export const talk = Effect.fnUntraced(function* <A = null>(to: Connection, app: string, key: string | null, does: string, ...args: unknown[]) {
+  if (!known(to)) yield* enter(to);
+  return yield* letIn(to, knock<A>(to, { app, key: key ?? undefined, does, args })).pipe(
     Effect.retry({ schedule: Schedule.spaced(cloudflare.PACE), times: 20, while: ({ detail }) => !detail.startsWith(REFUSED) }),
   );
 });
@@ -147,7 +152,8 @@ export const talk = Effect.fnUntraced(function* <A = null>(to: Connection, app: 
 export type Overview = {
   databases: string[];
   services: { key: string; names: string[]; open: { [name: string]: string }; whose: string; perDay: number; today: number }[];
-  moments: { at: number; key: string; moment: string; what: string }[];
+  /** To go back to. `sha` is the version that was online then. */
+  moments: { at: number; key: string; moment: string; what: string; sha: string }[];
 };
 export type State = { steps: { name: string; hash: string }[]; runs: { name: string; at: number; state: "running" | "done" | "failed"; said: string }[] };
 export const NOTHING: Overview = { databases: [], services: [], moments: [] };

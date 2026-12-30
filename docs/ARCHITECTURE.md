@@ -187,11 +187,11 @@ Each new screen gets looked at in light, dark and at 860 px before it replaces a
 
 | Today | Becomes | Why |
 |---|---|---|
-| D1 | The Keeper | Section 2 |
-| OpenTofu | Goes | It makes three kinds of things that can be made with one request each. It costs a 73 MB download, 325 MB on disk and a second record to keep true, and it was where the first real user got stuck. With the Keeper there is almost nothing left for it. `checkPlan`'s rule stays: nothing is deleted unless named |
-| Keys in the app's Worker | Keys in the Keeper, sealed with a secret of its Worker | Limits and safe preview |
-| `isRisky`, a search for words | The rehearsal | It misses renaming |
-| Data changed first, then the app sent | New version sent first, then data, then switched | A failed upload left the old app on changed data |
+| D1 | The Keeper. Done for new apps | Section 2 |
+| OpenTofu | Gone since 2026-12-30 | It made three kinds of things that can be made with one request each. It cost a 73 MB download, 325 MB on disk and a second record to keep true, and it was where the first real user got stuck. With the Keeper there is almost nothing left for it. `checkPlan`'s rule stays: nothing is deleted unless named |
+| Keys in the app's Worker | Done: keys in the Keeper, sealed with a secret of its Worker | Limits and safe preview |
+| `isRisky`, a search for words | Done: the rehearsal, on the person's computer. A copy in the Keeper would use up the free 100,000 writes a day | It misses renaming |
+| Data changed first, then the app sent | Done: files sent first, then the data, then the app | A failed upload left the old app on changed data |
 | Apps online with D1 | Keep working; moved with the same copy as any move | |
 
 ## 9. Tried, and not yet
@@ -225,9 +225,9 @@ Then the Keeper alone on a real Cloudflare account, with 5,000 rows, asked from 
 
 1. How far the free plan goes. It allows 100,000 requests to Keepers a day for all apps together, and every call on a Keeper counts as one. But
    calls on something the Keeper *hands back* belong to the same request ([prices](https://developers.cloudflare.com/durable-objects/platform/pricing/), note 1).
-   So the app opens one session for each visit and asks everything through it. The prototype doesn't yet; build it that way from the start.
+   So the app opens one session for each visit and asks everything through it. Built that way; how far it goes on a real account is still to be measured.
 2. Copying while people keep saving: the prototype paused the whole copy.
-3. Going back in time can't be tested on a computer, only at Cloudflare: the tests need a stand-in.
+3. Going back in time can't be tested on a computer, only at Cloudflare: the tests use a stand-in.
 4. Services that sign what they send (webhooks) need the real key to check it: the Keeper has to do that check.
 5. How the shared Keeper wakes an app at a set time: the app's own address with a secret, most likely.
 6. Very large whole numbers and big files in a copy. The bin.
@@ -240,8 +240,8 @@ Each step is useful by itself, and is done when its test passes.
 |---|---|---|
 | 0 | Close today's gaps: refuse an update that removes or renames, until 3 exists | **Done 2026-12-30** |
 | 1 | Keeper on a real account, with a throwaway app | **Passed 2026-12-30** for speed, safety, going back and timers. The free room is still to be measured |
-| 2 | Keeper in the preview and online for new apps; OpenTofu out | First app online without the 73 MB |
-| 3 | The safe update: rehearsal, old version ready, copies | Pulling the plug at every step loses nothing |
+| 2 | Keeper in the preview and online for new apps; OpenTofu out | **Done 2026-12-30**, against the stand-in. Still to do on a real account |
+| 3 | The safe update: rehearsal, old version ready, copies | **Mostly done 2026-12-30**: rehearsal, going back in time, and the old version back by itself. Not yet: daily copies, the bin, trying the new version beside the old one, and moving apps that are online with D1 |
 | 4 | Node as a home, and "Take everything with you" | The move there and back runs in the tests |
 | 5 | Make and Live | A person who has never seen Hewr puts an app online without help |
 | 6 | Free room, bin, live updates, home-screen apps | |

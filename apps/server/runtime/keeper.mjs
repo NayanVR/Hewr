@@ -154,9 +154,10 @@ export class Keeper extends DurableObject {
     this.#set("databases", there ? [...others, key] : others);
     if (!there) this.#set("moments", this.#get("moments", []).filter((moment) => moment.key !== key));
   }
-  /** Notes a moment to go back to. Cloudflare keeps them for 30 days. */
+  /** Notes a moment to go back to, or a later one in its place. Cloudflare keeps them for 30 days. */
   remember(moment) {
-    this.#set("moments", [...this.#get("moments", []).filter(({ at }) => at > Date.now() - 30 * DAY), moment].slice(-20));
+    const others = this.#get("moments", []).filter(({ at, key }) => at > Date.now() - 30 * DAY && !(at === moment.at && key === moment.key));
+    this.#set("moments", [...others, moment].slice(-40));
   }
   /**
    * `names`: what it may stand in for. `values` are the keys themselves; without them nothing is ever sent. `open` are the ones

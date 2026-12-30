@@ -126,6 +126,7 @@ export const handlers = Api.toLayer({
   "parts.status": ({ id }) => load(id).pipe(Effect.flatMap((project) => parts.status(project))),
   "parts.plan": ({ id, remove }) => load(id).pipe(Effect.flatMap((project) => finish(parts.plan(project, remove)))),
   "site.plan": ({ id, offline }) => load(id).pipe(Effect.flatMap((project) => finish(parts.planSite(project, offline)))),
+  "site.back": ({ id, at }) => load(id).pipe(Effect.flatMap((project) => finish(parts.planBack(project, at)))),
   "parts.approve": ({ id, planId }) => load(id).pipe(Effect.flatMap((project) => finish(parts.apply(project, planId)))),
   "parts.history": ({ id }) => load(id).pipe(Effect.map(parts.history)),
   "parts.connect": ({ id, token }) => load(id).pipe(Effect.flatMap((project) => finish(parts.connect(project, token)))),

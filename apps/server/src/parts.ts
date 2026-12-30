@@ -93,6 +93,7 @@ export const status = Effect.fnUntraced(function* (project: Target, earlier: Par
   let online: site.Online | null | undefined;
   let using: PartsView["services"] = [];
   let timed: PartsView["schedules"] = [];
+  let moments: PartsView["moments"] = [];
   yield* Effect.gen(function* () {
     needs = yield* readNeeds(project.path);
     const record = site.recorded(project);
@@ -106,6 +107,7 @@ export const status = Effect.fnUntraced(function* (project: Target, earlier: Par
       yield* sameAccount(project, connection);
       const all = yield* everything(project, connection);
       ({ cloud, online } = all);
+      if (online) moments = [...new Map(all.kept.moments.map(({ at, what }) => [at, { at, what }])).values()].filter(({ at }) => at > Date.now() - site.KEPT_FOR).reverse();
       if (using.length) using = yield* services.view(project, connection, online, all.kept);
       if (timed.length) timed = yield* site.schedules(project, connection, online, cloud);
     }
@@ -116,7 +118,7 @@ export const status = Effect.fnUntraced(function* (project: Target, earlier: Par
       }),
     ),
   );
-  const view: PartsView = { account: cloudflare.connection()?.name ?? null, parts: partsOf(project, needs, cloud, online), services: using, schedules: timed, site: yield* site.view(project, online), busy: busy.has(project.id), plan: null, problem };
+  const view: PartsView = { account: cloudflare.connection()?.name ?? null, parts: partsOf(project, needs, cloud, online), services: using, schedules: timed, moments, site: yield* site.view(project, online), busy: busy.has(project.id), plan: null, problem };
   return view;
 });
 
@@ -229,6 +231,32 @@ export const planSite = (project: Target, offline: boolean) =>
       const { ready, changes } = yield* site.prepare(project, connection, cloud, online);
       const approve = changes.some((change) => change.danger) ? "Go ahead anyway" : online ? "Update it" : "Put it online";
       return propose(project, connection.account, { about: "site", approve, changes }, (to) => site.release(project, to, ready, cloud));
+    }),
+  );
+
+/** Say what going back to a moment means, for the app online and for what people saved in it. Changes nothing yet. */
+export const planBack = (project: Target, at: number) =>
+  exclusive(
+    project,
+    Effect.gen(function* () {
+      plans.delete(project.id);
+      const connection = yield* cloudflare.current;
+      if (!connection) return yield* new Problem("Connect your Cloudflare account first.");
+      yield* sameAccount(project, connection);
+      const { cloud, online, kept } = yield* everything(project, connection);
+      const back = kept.moments.filter((one) => one.at === at && at > Date.now() - site.KEPT_FOR && cloud.has(idOf("database", one.key)));
+      if (!online || !back[0]) return yield* new Problem("Hewr can’t go back to that moment any more.");
+      const { ready, changes } = yield* site.prepare(project, connection, cloud, online, back[0].sha);
+      // What its steps do is of no interest: right after them, everything becomes what it was then.
+      const others = changes.slice(1).filter(({ id }) => !back.some(({ key }) => id === `steps.${idOf("database", key)}`));
+      const change = {
+        id: "site",
+        title: `Go back to ${new Date(at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}`,
+        effect: `The version from then is put back online. What people saved in ${back.map(({ key }) => nameOf(idOf("database", key), new Map())).join(" and ")} becomes what it was at that moment: anything added or changed since is taken out. If you change your mind, you can go forward again the same way, for 30 days. Your app here in Hewr stays as it is.`,
+        cost: "No change in cost.",
+        danger: true,
+      };
+      return propose(project, connection.account, { about: "site", approve: "Go back", changes: [change, ...others] }, (to) => site.release(project, to, ready, cloud, back));
     }),
   );
 

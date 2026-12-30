@@ -43,6 +43,7 @@ export function Online() {
             ? "Online, it’s kept in your own account, in the parts above. What you type into the preview is only for trying things out, and stays on this computer."
             : "Kept on the device of whoever typed it. If people should see each other’s, ask for that in the chat."}
         </p>
+        {view && view.moments.length > 0 && !doing && !view.busy && !view.plan && <Moments view={view} work={work} />}
       </Section>
       {view?.account && !doing && (
         <div className="space-y-3">
@@ -59,6 +60,34 @@ export function Online() {
   );
 }
 
+/** The review of it appears at the top, with the website, because it is about that too. */
+const Moments = ({ view, work: { id, go } }: { view: PartsView; work: Work }) => (
+  <details className="mt-3">
+    <summary className="text-muted-foreground">Go back to an earlier moment</summary>
+    <p className="mt-2 text-muted-foreground">Hewr notes how everything was each time your app changes online, and keeps that for 30 days. You see first what going back does.</p>
+    <ul className="mt-3 divide-y rounded-xl border">
+      {view.moments.map(({ at, what }) => (
+        <li key={at} className="flex items-center gap-3 p-3.5">
+          <p className="min-w-0 flex-1">
+            {what} <span className="text-muted-foreground">{ago(at)}, {new Date(at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}</span>
+          </p>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label={`Go back: ${what} ${ago(at)}`}
+            onClick={() => {
+              document.getElementById("website")?.scrollIntoView({ block: "center" });
+              void go("site", "Getting the version from then ready…", api("site.back", { id, at }));
+            }}
+          >
+            Go back…
+          </Button>
+        </li>
+      ))}
+    </ul>
+  </details>
+);
+
 function Website({ view, work }: { view: PartsView; work: Work }) {
   const { id, doing, go } = work;
   const { site, plan } = view;
@@ -66,7 +95,7 @@ function Website({ view, work }: { view: PartsView; work: Work }) {
   const there = site && site.state !== "missing";
 
   return (
-    <div className="space-y-3">
+    <div id="website" className="space-y-3">
       {site?.state === "missing" && <p className="text-muted-foreground">Gone. It was deleted outside Hewr.</p>}
       {!site && <p className="text-muted-foreground">Not online yet.</p>}
       {there && (

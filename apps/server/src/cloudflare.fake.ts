@@ -61,6 +61,8 @@ export async function fakeCloudflare(port = 0) {
     refuse: null as RegExp | null,
     /** How often a link still says that nothing is there, as new ones do. */
     blinks: 0,
+    /** A server that has this in its code answers with nothing but errors. */
+    ill: null as string | null,
     /** Names left out of lists although they exist, as if an answer came back incomplete. */
     hidden: new Set<string>(),
     close: () => {
@@ -72,7 +74,13 @@ export async function fakeCloudflare(port = 0) {
   /** Starts the code that was sent, with what it asked to be given. Secrets are read when they are used, because they change in between. */
   async function start(id: string, metadata: any, modules: Record<string, string>, secrets: Record<string, string>) {
     const env: Record<string, unknown> = {};
-    const now = () => Object.assign(env, scripts.get(id)?.secrets ?? secrets);
+    let had: string[] = [];
+    const now = () => {
+      const has = scripts.get(id)?.secrets ?? secrets;
+      for (const name of had) if (!(name in has)) delete env[name];
+      had = Object.keys(has);
+      Object.assign(env, has);
+    };
     now();
     for (const binding of metadata.bindings ?? []) {
       if (binding.type === "json") env[binding.name] = binding.json;
@@ -132,6 +140,7 @@ export async function fakeCloudflare(port = 0) {
       const script = scripts.get(live[1]!);
       const path = live[2] ?? "/";
       if (!script?.public || fake.blinks-- > 0) return void response.writeHead(404).end("<h1>There is nothing here yet</h1>");
+      if (fake.ill && script.code?.includes(fake.ill)) return void response.writeHead(500).end("error code: 1101");
       const page = files.get(script.files[path] ?? script.files["/index.html"] ?? "");
       if (page && !path.startsWith("/api/")) return void response.writeHead(200, { "content-type": page.type }).end(page.content);
       if (!script.worker) return void response.writeHead(404).end();

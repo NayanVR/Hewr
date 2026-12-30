@@ -42,7 +42,7 @@ export function ServiceCard({ service, work }: { service: Service; work: Work })
         <div>
           <h3 className="font-medium">{label}</h3>
           {about && <p>{about}</p>}
-          <p className="text-muted-foreground">{online === "connected" && whose ? `Connected: ${whose}` : STATE[online]}</p>
+          <p className="text-muted-foreground">{online === "connected" && whose ? `Connected: ${whose}` : online === "offline" && limit ? "Still connected, for when your app is online again." : STATE[online]}</p>
           {cost && (
             <p className="text-muted-foreground">
               <span className="font-medium">Cost: </span>
@@ -54,7 +54,7 @@ export function ServiceCard({ service, work }: { service: Service; work: Work })
               )}
             </p>
           )}
-          {online !== "connected" && before.length > 0 && (
+          {online !== "connected" && !limit && before.length > 0 && (
             <div className="mt-2 text-muted-foreground">
               <p className="font-medium">Good to know first</p>
               <ul className="list-disc space-y-1 pl-5">

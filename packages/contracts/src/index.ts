@@ -210,6 +210,8 @@ export const PartsView = Struct({
   parts: Array(Part),
   services: Array(Service),
   schedules: Array(Schedule),
+  /** What the app online can go back to, newest first. */
+  moments: Array(Struct({ at: Finite, what: String })),
   /** Null when the app is not online. */
   site: NullOr(SiteView),
   /** Whether Hewr is changing something of this right now. */
@@ -301,6 +303,8 @@ export class Api extends RpcGroup.make(
   Rpc.make("parts.plan", { payload: { ...project, remove: Array(short(60)).check(isMaxLength(20)) }, success: PartsView, error: Refused }),
   /** Get the app ready to go online, or to be taken offline, and say what that means. Changes nothing yet. */
   Rpc.make("site.plan", { payload: { ...project, offline: Boolean }, success: PartsView, error: Refused }),
+  /** Say what it means for the app online to go back to one of its moments. */
+  Rpc.make("site.back", { payload: { ...project, at: Finite }, success: PartsView, error: Refused }),
   /** Says yes to the plan on screen, whichever kind it is. */
   Rpc.make("parts.approve", { payload: { ...project, planId: uuid }, success: PartsView, error: Refused }),
   Rpc.make("parts.history", { payload: project, success: Array(PartsLogEntry), error: Refused }),

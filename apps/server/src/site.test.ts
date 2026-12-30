@@ -44,6 +44,7 @@ const site = await import("./site.ts");
 const git = await import("./git.ts");
 const cloudflare = await import("./cloudflare.ts");
 const keeper = await import("./keeper.ts");
+const { isRisky, rehearse } = await import("./rehearse.ts");
 const { openPreview, closePreview, previewState, restartPreview, tryNow } = await import("./preview.ts");
 const { listen } = await import("./hub.ts");
 const { killAll } = await import("./proc.ts");
@@ -202,12 +203,10 @@ test("apps", { concurrency: true }, (t) => Promise.all([
   
     // A step that could lose something is refused before anything happens; one that fails changes nothing, online or in the database.
     const before = a.script();
-    for (const sql of ["DROP TABLE orders", "ALTER TABLE orders RENAME COLUMN item TO cake"]) {
+    for (const sql of ["DROP TABLE orders", "ALTER TABLE orders RENAME COLUMN item TO cake", "DELETE FROM orders", "ALTER TABLE orders ADD COLUMN lost TEXT; INSERT INTO nowhere VALUES (1);"]) {
       await a.change("Drop", { [`${STEPS}/0002_drop.sql`]: sql });
-      assert.match((await run(parts.planSite(a.project, false))).problem!.text, /already saved in Shop orders/);
+      assert.match((await run(parts.planSite(a.project, false))).problem!.text, /already saved.* stays as it was/s, sql);
     }
-    await a.change("Fails", { [`${STEPS}/0002_drop.sql`]: "ALTER TABLE orders ADD COLUMN lost TEXT; INSERT INTO nowhere VALUES (1);" });
-    assert.match((await run(parts.apply(a.project, (await a.plan()).id))).problem!.text, /stays as it was/);
     assert.equal(a.script(), before);
     assert.deepEqual({ ...db.prepare("SELECT * FROM orders").get() }, { id: 1, item: "cake", seen: null });
   
@@ -491,8 +490,109 @@ test("an app that doesn't build leaves what is online alone, and cut-off publish
   assert.equal((await a.publish()).site?.state, "current");
 });
 
+test("an update that changes what is saved needs a yes, can be undone, and one that doesn't work puts the old one back", async () => {
+  const a = await app({ "server/index.ts": SERVER.replace(/\n.*MSGS.*/, ""), [`${STEPS}/0001_orders.sql`]: FIRST, "hewr.json": JSON.stringify({ needs: { "shop-orders": { type: "database" } } }) });
+  const orders = async (item?: string) => {
+    const answer = await fetch(`${fake.url}/live/${a.script()!.id}/api/orders`, item ? { method: "POST", body: JSON.stringify({ item }) } : {});
+    return ((await answer.json()) as { item: string }[]).map((order) => order.item);
+  };
+  const live = () => a.script()!.tags.find((tag) => tag.startsWith("version-"));
+  await a.publish();
+  const first = live();
+  await orders("cake");
+  await orders("bread");
+  assert.deepEqual((await run(parts.status(a.project))).moments, []);
+
+  await a.change("Loud", { [`${STEPS}/0002_loud.sql`]: "UPDATE orders SET item = upper(item) WHERE item = 'cake'" });
+  const plan = await a.plan();
+  assert.deepEqual([plan.approve, plan.changes[1]!.title, plan.changes[1]!.danger], ["Go ahead anyway", "Change one thing saved in Shop orders", true]);
+  assert.deepEqual(await orders(), ["cake", "bread"]); // Only tried on a copy.
+  await run(parts.apply(a.project, plan.id));
+  assert.deepEqual(await orders("tea"), ["CAKE", "bread", "tea"]);
+
+  // Back to before it: the version from then, and what was saved then. And forward again.
+  const back = async (at: number) => {
+    const { plan, problem } = await run(parts.planBack(a.project, at));
+    assert.equal(problem, null, JSON.stringify(problem));
+    assert.deepEqual([plan!.approve, plan!.changes.length, plan!.changes[0]!.danger], ["Go back", 1, true]);
+    const view = await run(parts.apply(a.project, plan!.id));
+    assert.equal(view.problem, null, JSON.stringify(view.problem));
+    await sleep(100); // The Keeper starts over with it.
+    return view;
+  };
+  const { at } = (await run(parts.status(a.project))).moments[0]!;
+  const second = live();
+  const { site: older, moments } = await back(at);
+  assert.equal(older?.state, "behind");
+  assert.equal(live(), first);
+  assert.deepEqual(await orders(), ["cake", "bread"]);
+  assert.deepEqual(moments.map(({ what }) => what), ["Before you went back", "Before an update"]);
+  await back(moments[0]!.at);
+  assert.equal(live(), second);
+  assert.deepEqual(await orders(), ["CAKE", "bread", "tea"]);
+  assert.match((await run(parts.planBack(a.project, 1))).problem!.text, /can’t go back/);
+
+  // A new version that only gives errors: the one before is back by itself, and nothing saved is gone.
+  fake.ill = "made-to-fail";
+  await a.change("Ill", { "server/index.ts": `${SERVER.replace(/\n.*MSGS.*/, "")}\nconsole.log("made-to-fail");`, [`${STEPS}/0003_note.sql`]: "ALTER TABLE orders ADD COLUMN note TEXT" });
+  const ill = await run(parts.apply(a.project, (await a.plan()).id));
+  fake.ill = null;
+  assert.match(ill.problem!.text, /put the one from before back/);
+  assert.equal(ill.site?.state, "behind");
+  assert.equal(live(), second);
+  assert.deepEqual(await orders("soup"), ["CAKE", "bread", "tea", "soup"]);
+  assert.equal((await a.publish()).site?.state, "current");
+});
+
+test("the rehearsal: what it lets through, what it counts, and what it refuses", async () => {
+  const tables = [
+    { name: "customers", sql: "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, code TEXT UNIQUE)" },
+    { name: "orders", sql: "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer INTEGER REFERENCES customers(id) ON DELETE CASCADE, total REAL, photo BLOB)" },
+    { name: "tags", sql: "CREATE TABLE tags (word TEXT PRIMARY KEY, n INTEGER) WITHOUT ROWID" },
+    { name: "log", sql: "CREATE TABLE log (said TEXT, size INTEGER GENERATED ALWAYS AS (length(said)))" },
+  ];
+  const rows: Record<string, object[]> = {
+    customers: [{ id: 1, name: "Asha", code: "a" }, { id: 7, name: "Ravi", code: null }, { id: 9, name: "Ravi", code: "c" }],
+    orders: [{ id: 1, customer: 1, total: 10, photo: { base64: "AAEC" } }, { id: 2, customer: 7, total: 2.5, photo: null }],
+    tags: [{ word: "x", n: 1 }, { word: "y", n: null }],
+    log: [{ said: "hi", size: 2 }, { said: "hi", size: 2 }],
+  };
+  const read: string[] = [];
+  const source = {
+    schema: Effect.succeed({ tables, rest: [{ sql: "CREATE INDEX by_customer ON orders (customer)" }] }),
+    page: ({ name }: { name: string }, from: number | null) => Effect.sync(() => (read.push(name), { rows: rows[name]!.slice(from ?? 0, (from ?? 0) + 1), next: (from ?? 0) + 1 < rows[name]!.length ? (from ?? 0) + 1 : null })),
+  };
+  const attempt = (...sql: string[]) => run(rehearse("Orders", sql.map((sql, at) => ({ name: `000${at}_x.sql`, sql, hash: "" })), source).pipe(Effect.catch(({ message, detail }) => Effect.succeed(`${message} ${detail}`))));
+  const outside = join(home, "outside.sqlite");
+  const [plain, added, rebuilt, changed, ...refused] = await Promise.all([
+    attempt("CREATE TABLE notes (id INTEGER PRIMARY KEY) -- the end"),
+    attempt("ALTER TABLE orders ADD COLUMN note TEXT NOT NULL DEFAULT ''", "INSERT INTO customers (name) VALUES ('Mia')"),
+    attempt("CREATE TABLE o2 (id INTEGER PRIMARY KEY, customer INTEGER, total REAL, photo BLOB, paid INTEGER); INSERT INTO o2 SELECT *, 0 FROM orders; DROP TABLE orders; ALTER TABLE o2 RENAME TO orders"),
+    attempt("UPDATE customers SET name = 'R' WHERE name = 'Ravi'", "UPDATE tags SET n = 0 WHERE n IS NULL"),
+    attempt("DELETE FROM customers WHERE id = 1"), // Takes the order along.
+    attempt("PRAGMA defer_foreign_keys = ON; CREATE TABLE c2 (id INTEGER PRIMARY KEY, name TEXT, code TEXT); INSERT INTO c2 SELECT * FROM customers; DROP TABLE customers; ALTER TABLE c2 RENAME TO customers"),
+    attempt("ALTER TABLE orders DROP COLUMN total"),
+    attempt("CREATE UNIQUE INDEX one ON customers (name)"),
+    attempt("CREATE TABLE l2 (said TEXT, kind TEXT NOT NULL); INSERT INTO l2 SELECT said, 'x' FROM log; DROP TABLE log; ALTER TABLE l2 RENAME TO log"),
+    attempt(`ATTACH '${outside}' AS o; CREATE TABLE o.x (y)`),
+    attempt(`UPDATE tags SET n = 1; COMMIT; VACUUM INTO '${outside}'`),
+  ]);
+  assert.deepEqual([plain, added, rebuilt, changed], [0, 0, 0, 3]);
+  const [cascade, emptied, dropped, twice, required, ...files] = refused as string[];
+  assert.match(cascade!, /lose 2 things .*orders: 1 rows lost/s);
+  assert.match(emptied!, /orders: 2 rows lost/); // Dropping a table takes along what hangs on it.
+  assert.match(dropped!, /Gone: orders\.total/);
+  assert.match(twice!, /doesn’t work with what people have already saved.*UNIQUE/s);
+  assert.match(required!, /log\.kind|Gone: log/);
+  for (const said of files) assert.match(said, /attach/i);
+  assert.ok(!existsSync(outside));
+  read.length = 0;
+  await attempt("ALTER TABLE orders ADD COLUMN note TEXT");
+  assert.deepEqual([...new Set(read)], ["orders"]);
+});
+
 test("only what can lose something counts as risky", () => {
-  const risky = (sql: string) => site.isRisky({ name: "", hash: "", sql });
+  const risky = (sql: string) => isRisky({ name: "", hash: "", sql });
   for (const sql of ["DROP TABLE a", "delete from a", "UPDATE a SET b = 1", "INSERT OR REPLACE INTO a VALUES (1)", "ALTER TABLE a DROP COLUMN b", "alter table a rename to b", "ALTER TABLE a RENAME COLUMN b TO c"]) assert.ok(risky(sql), sql);
   for (const sql of ["CREATE TABLE a (b REFERENCES c ON DELETE CASCADE ON UPDATE SET NULL)", "ALTER TABLE a ADD COLUMN b", "INSERT INTO a VALUES (1)", "INSERT INTO a VALUES ('Please update it''s address') -- replace later"]) assert.ok(!risky(sql), sql);
 });

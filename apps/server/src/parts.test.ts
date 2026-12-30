@@ -142,6 +142,7 @@ test("the Keeper is made once, replaced without losing anything, and lets anothe
   // An older one: its code is replaced, what it holds is not.
   const script = fake.scripts.get(id)!;
   script.tags = script.tags.map((tag) => (tag.startsWith("version-") ? "version-0" : tag));
+  delete script.secrets[(JSON.parse(readFileSync(join(data, "keeper.json"), "utf8")) as { name: string }).name]; // And this computer's key is gone too.
   await run(keeper.ensure(to()));
   assert.equal(made(), before + 1);
   assert.equal(fake.scripts.get(id)!.secrets.SEAL, seal);

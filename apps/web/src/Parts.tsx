@@ -64,7 +64,7 @@ export const Doing = ({ work, about }: { work: Work; about: About }) =>
 /** What will happen, what it costs, and the one button that makes it so. */
 export function Review({ view, plan, work }: { view: PartsView; plan: PartsPlan; work: Work }) {
   const danger = plan.changes.some((change) => change.danger);
-  const label = plan.about === "parts" ? "Making the changes…" : view.site?.url ? "Updating it, and waiting until everyone sees it…" : "Putting it online. The very first time, Cloudflare can need ten minutes to get ready. You can carry on meanwhile…";
+  const label = plan.about === "parts" ? "Making the changes…" : view.site?.url ? "Changing it, and making sure it works for everyone…" : "Putting it online. The very first time, Cloudflare can need ten minutes to get ready. You can carry on meanwhile…";
   return (
     <section aria-label="What will change" className="space-y-4 rounded-xl border p-4">
       <ul className="space-y-3">
