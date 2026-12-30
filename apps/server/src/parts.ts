@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Part, PartsLogEntry, PartsPlan, PartsProblem, PartsView } from "@hewr/contracts";
+import type { Part, PartsLogEntry, PartsPlan, PartsProblem, PartsView, Used } from "@hewr/contracts";
 import { Cause, Effect } from "effect";
 import * as cloudflare from "./cloudflare.ts";
 import { dataDir } from "./env.ts";
@@ -33,10 +33,10 @@ const everything = Effect.fnUntraced(function* (project: Target, connection: clo
   const prefix = prefixOf(project);
   const [found, scripts] = yield* Effect.all([cloudflare.list(connection, prefix), cloudflare.scripts(connection)], { concurrency: "unbounded" });
   const kept = keeper.isThere(scripts) ? yield* keeper.talk<keeper.Overview>(connection, site.nameFor(project), null, "overview") : keeper.NOTHING;
-  const cloud: site.Cloud = new Map(kept.databases.map((key) => [idOf("database", key), site.IN_KEEPER]));
+  const cloud: site.Cloud = new Map(kept.databases.map((key) => [idOf("database", key), key]));
   for (const { kind, name, cloudId } of found) {
     const key = name.slice(prefix.length);
-    if (KEY.test(key) && !cloud.has(idOf(kind, key))) cloud.set(idOf(kind, key), cloudId);
+    if (KEY.test(key)) cloud.set(idOf(kind, key), cloudId);
   }
   return { cloud, online: site.find(project, scripts), kept };
 });
@@ -133,16 +133,32 @@ function partsOf(project: Target, needs: Map<string, Need>, cloud: site.Cloud | 
   return [...new Set([...needs.keys(), ...(cloud?.keys() ?? [])])].map((id) => ({ id, kind: kindOf(id), name: nameOf(id, needs), state: stateOf(id) }));
 }
 
-const readOld = (project: Target) => {
-  const file = join(folder(project), "terraform.tfstate");
-  return existsSync(file) ? readFileSync(file, "utf8") : "";
-};
+const DAYS = 30;
+/** How people use the app online. Null when it isn't, or when that can't be looked up now. */
+export const used = (project: Target) =>
+  Effect.gen(function* () {
+    if (!site.recorded(project)?.sha) return null;
+    const connection = yield* cloudflare.current;
+    if (!connection) return null;
+    yield* sameAccount(project, connection);
+    const days = Array.from({ length: DAYS }, (_, back) => new Date(Date.now() - (DAYS - 1 - back) * 86_400_000).toLocaleDateString("en-CA"));
+    const { counts, wrong } = yield* keeper.talk<keeper.Used>(connection, site.nameFor(project), null, "used", days[0]);
+    const on = (day: string, what: string) => counts.find((one) => one.day === day && one.what === what)?.n ?? 0;
+    const most = (kind: string) => {
+      const all = new Map<string, number>();
+      for (const { what, n } of counts) if (what.startsWith(kind)) all.set(what.slice(kind.length), (all.get(what.slice(kind.length)) ?? 0) + n);
+      return [...all].map(([name, n]) => ({ name, n })).sort((a, b) => b.n - a.n);
+    };
+    const view: Used = { days: days.map((day) => ({ day, people: on(day, "people"), visits: on(day, "visits") })), did: most("did:"), from: most("from:").slice(0, 5), on: most("on:"), places: most("in:").slice(0, 5), wrong };
+    return view;
+  }).pipe(Effect.orElseSucceed(() => null)); // The page above it already says what is the matter.
+
 /** Whether removing the app from Hewr could leave something in the user's account that nobody would find again. */
 export const mayBeOnline = (project: Target) =>
   Effect.gen(function* () {
     if (!existsSync(folder(project))) return false; // Nothing was ever made for it.
-    // Nobody can look, so go by what is noted here, or was by an older Hewr.
-    if (!cloudflare.connection()) return site.recorded(project) !== null || /cloudflare_/.test(readOld(project));
+    // Nobody can look, so go by what is noted here.
+    if (!cloudflare.connection()) return site.recorded(project) !== null;
     const { parts, problem, site: online } = yield* status(project);
     return problem !== null || (online !== null && online.state !== "missing") || parts.some(({ state }) => state !== "new" && state !== "missing");
   });
@@ -193,12 +209,13 @@ export const plan = (project: Target, remove: readonly string[]) =>
         const now = yield* everything(project, to);
         for (const id of chosen) {
           const place = now.cloud.get(id);
+          const kind = kindOf(id);
           if (!place) continue; // Already gone.
           if (now.online?.uses.has(id)) return yield* new Problem("Hewr stopped, because your app online started using this. Nothing more was deleted.");
-          if (place === site.IN_KEEPER) {
+          if (kind === "database") {
             yield* keeper.talk(to, site.nameFor(project), keyOf(id), "erase");
             yield* keeper.talk(to, site.nameFor(project), null, "has", keyOf(id), false);
-          } else yield* cloudflare.unmake(to, kindOf(id), place);
+          } else yield* cloudflare.unmake(to, kind, place);
         }
       }));
     }),
@@ -217,12 +234,10 @@ export const planSite = (project: Target, offline: boolean) =>
       const { cloud, online, kept } = yield* everything(project, connection);
       if (offline) {
         if (!online) return yield* new Problem("Your app is not online.");
-        // Connected before there was a Keeper: those keys are in the app itself, and go with it.
-        const inApp = (yield* cloudflare.secrets(connection, online.script)).some((name) => !kept.services.some((one) => one.names.includes(name) || name in one.open));
         const change = {
           id: "site",
           title: "Take your app offline",
-          effect: `The link stops working for everyone. What people saved in it is kept, and you can put it online again.${inApp ? " Services like WhatsApp then have to be connected again." : ""}`,
+          effect: `The link stops working for everyone. What people saved in it and the services you connected are kept, and you can put it online again.`,
           cost: "Nothing more to pay for the app itself.",
           danger: true,
         };
@@ -252,7 +267,7 @@ export const planBack = (project: Target, at: number) =>
       const change = {
         id: "site",
         title: `Go back to ${new Date(at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}`,
-        effect: `The version from then is put back online. What people saved in ${back.map(({ key }) => nameOf(idOf("database", key), new Map())).join(" and ")} becomes what it was at that moment: anything added or changed since is taken out. If you change your mind, you can go forward again the same way, for 30 days. Your app here in Hewr stays as it is.`,
+        effect: `The version from then is put back online, and ${back.map(({ key }) => nameOf(idOf("database", key), new Map())).join(" and ")} becomes what it was then. Anything saved since is taken out. You can undo this for 30 days.`,
         cost: "No change in cost.",
         danger: true,
       };

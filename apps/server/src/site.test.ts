@@ -98,12 +98,6 @@ async function app(files: Record<string, string>) {
     project,
     change,
     needs,
-    /** As if the user had already added them. */
-    addParts() {
-      fake.things.database.set(`db-${short}`, { name: `hewr-${short}-shop-orders`, uuid: `db-${short}` });
-      fake.things.queues.set(`q-${short}`, { name: `hewr-${short}-msgs`, queue_name: `hewr-${short}-msgs`, queue_id: `q-${short}` });
-      return { db: fake.database(`db-${short}`), queue: `q-${short}` };
-    },
     script: () => [...fake.scripts.values()].find((s) => s.tags.includes(`hewr-${short}`)),
     async plan(offline = false) {
       const view = await run(parts.planSite(project, offline));
@@ -130,7 +124,7 @@ test("apps", { concurrency: true }, (t) => Promise.all([
     assert.equal(online?.url, `https://${script.id}.${fake.subdomain}.workers.dev`);
     assert.equal(online?.state, "current");
     assert.ok(script.public);
-    assert.equal(script.code, null);
+    assert.doesNotMatch(script.code!, /it broke/); // Only what counts the visits.
     const page = fake.files.get(script.files["/index.html"]!)!;
     assert.match(page.type, /^text\/html/);
     assert.match(page.content.toString(), /id="root"/);
@@ -189,27 +183,29 @@ test("apps", { concurrency: true }, (t) => Promise.all([
     assert.equal((await run(parts.status(a.project))).services[0]!.online, "connected");
     assert.equal(a.script()!.secrets.EMAIL_KEY, "hewr.EMAIL_KEY.key");
   }),
-  t.test("an app from before the Keeper keeps its own database, and what must not be lost isn't", async () => {
+  t.test("what must not be lost isn't, and what the app online uses stays", async () => {
     const a = await app({ "server/index.ts": SERVER, [`${STEPS}/0001_orders.sql`]: FIRST, "hewr.json": JSON.stringify({ needs: { "shop-orders": { type: "database" }, msgs: { type: "queue" } } }) });
-    const { db, queue } = a.addParts();
     const first = await a.publish();
-    assert.deepEqual(first.plan.changes.map((c) => c.danger), [false, false]);
+    assert.ok(first.plan.changes.every((c) => !c.danger));
     const { metadata, code } = a.script()!;
-    assert.deepEqual(metadata.bindings.map((b: any) => [b.type, b.name]), [["json", "HEWR"], ["d1", "SHOP_ORDERS"], ["queue", "MSGS"]]);
+    assert.deepEqual(metadata.bindings.map((b: any) => [b.type, b.name]), [["json", "HEWR"], ["service", "KEEPER"], ["queue", "MSGS"]]);
     assert.deepEqual(metadata.assets.config.run_worker_first, ["/api/*"]);
     assert.match(code!, /it broke/);
+    const queue = [...fake.things.queues.entries()].find(([, { name }]) => name === `hewr-${site.nameFor(a.project)}-msgs`)![0];
     assert.equal(fake.consumers.get(queue)!.length, 1);
-    db.exec("INSERT INTO orders (item) VALUES ('cake')");
-  
-    // A step that could lose something is refused before anything happens; one that fails changes nothing, online or in the database.
+    const db = (does: string, ...args: unknown[]) => run(keeper.talk<any>(cloudflare.connection()!, site.nameFor(a.project), "shop-orders", does, ...args));
+    const rows = async () => (await db("page", "orders")).rows;
+    await db("load", { tables: [], rest: [], rows: { orders: [{ item: "cake" }] } });
+
+    // A step that could lose something is refused before anything happens.
     const before = a.script();
     for (const sql of ["DROP TABLE orders", "ALTER TABLE orders RENAME COLUMN item TO cake", "DELETE FROM orders", "ALTER TABLE orders ADD COLUMN lost TEXT; INSERT INTO nowhere VALUES (1);"]) {
       await a.change("Drop", { [`${STEPS}/0002_drop.sql`]: sql });
       assert.match((await run(parts.planSite(a.project, false))).problem!.text, /already saved.* stays as it was/s, sql);
     }
     assert.equal(a.script(), before);
-    assert.deepEqual({ ...db.prepare("SELECT * FROM orders").get() }, { id: 1, item: "cake", seen: null });
-  
+    assert.deepEqual(await rows(), [{ id: 1, item: "cake", seen: null }]);
+
     // Files that don't arrive: nothing has been done to the database yet.
     await a.change("Cut off", { [`${STEPS}/0002_drop.sql`]: "ALTER TABLE orders ADD COLUMN note TEXT", "public/new.txt": randomUUID() });
     const cutOff = await a.plan();
@@ -218,21 +214,62 @@ test("apps", { concurrency: true }, (t) => Promise.all([
     fake.refuse = null;
     assert.ok(unsent.problem);
     assert.equal(a.script(), before);
-    assert.ok(!("note" in db.prepare("SELECT * FROM orders").get()!));
-  
+    assert.ok(!("note" in (await rows())[0]));
+
     // Repaired, it goes through, and is not done twice.
     await a.publish();
     assert.equal((await a.plan()).changes.length, 1);
     await a.change("Rewrite", { [`${STEPS}/0001_orders.sql`]: `${FIRST}!` });
     assert.match((await run(parts.planSite(a.project, false))).problem!.text, /rewritten after it went online/);
-  
+
     // What the version online still uses stays until another one has taken its place.
     await a.change("Simpler", { [`${STEPS}/0001_orders.sql`]: FIRST, "hewr.json": a.needs({ "shop-orders": "database" }), "server/index.ts": SERVER.replace(/\n.*MSGS.*/, "") });
     assert.equal((await run(parts.status(a.project))).parts.find((p) => p.id === "queue.msgs")?.state, "online");
     await a.publish();
     assert.equal((await run(parts.status(a.project))).parts.length, 1);
     assert.equal(fake.consumers.get(queue)!.length, 0);
-    assert.equal(db.prepare("SELECT count(*) n FROM orders").get()!.n, 1);
+    assert.equal((await rows()).length, 1);
+  }),
+  t.test("how an app is used: who came, what they did and what went wrong, and nobody can be recognised", async () => {
+    const code = `export default { async fetch(request, env) {
+      const { pathname } = new URL(request.url);
+      if (pathname.endsWith("broken")) throw new Error("no luck with " + env.EMAIL_KEY);
+      return new Response(null, { status: pathname.endsWith("bad") ? 400 : pathname.includes("/down") ? 503 : 200 });
+    } }`;
+    const actions = { "POST /api/orders": "Placed an order", "POST /api/orders/*/paid": "Marked as paid" };
+    const services = { email: { site: "api.example.com", keys: { EMAIL_KEY: { label: "API key" } } } };
+    const a = await app({ "server/index.ts": code, "hewr.json": JSON.stringify({ needs: {}, services, actions }) });
+    assert.equal(await run(parts.used(a.project)), null);
+    await a.publish();
+    await run(parts.connectService(a.project, "email", "online", { EMAIL_KEY: SECRET }));
+    const script = a.script()!;
+    assert.match(fake.files.get(script.files["/index.html"]!)!.content.toString(), /sendBeacon.*<\/body>/s);
+    const open = (ip: string, agent: string, from = "", origin = `https://${script.id}.test`) =>
+      script.worker!("/api/_hewr", { method: "POST", headers: { origin, "cf-connecting-ip": ip, "user-agent": agent }, body: JSON.stringify({ from }) });
+    assert.equal((await open("1.1.1.1", "iPhone Mobile", "https://www.instagram.com/p/asha")).status, 204);
+    await open("1.1.1.1", "iPhone Mobile");
+    await open("2.2.2.2", "Macintosh");
+    await open("3.3.3.3", "Macintosh", "", "https://evil.example"); // Another website, pretending.
+    await open("4.4.4.4", "Macintosh", "not an address");
+    const post = (path: string) => script.worker!(path, { method: "POST" });
+    for (const path of ["/api/orders", "/api/orders", "/api/orders/ravi@example.com/paid", "/api/orders/bad", "/api/other", "/api/down/ravi"]) await post(path);
+    await assert.rejects(post("/api/broken"));
+    await sleep(2_300);
+    const used = (await run(parts.used(a.project)))!;
+    assert.equal(used.days.length, 30);
+    assert.deepEqual([used.days.at(-1)!.people, used.days.at(-1)!.visits], [2, 3]);
+    assert.deepEqual([used.did, used.on, used.from], [[{ name: "Placed an order", n: 2 }, { name: "Marked as paid", n: 1 }], [{ name: "phone", n: 2 }, { name: "computer", n: 1 }], [{ name: "instagram.com", n: 1 }]]);
+    assert.deepEqual(used.wrong.map(({ what, said, n }) => [what, said, n]).sort(), [["POST /api/broken", "no luck with •••", 1], ["POST /api/down", "Answered 503", 1]]);
+    const { sql } = fake.kept.getByName(site.nameFor(a.project)).ctx.storage;
+    const all = JSON.stringify(["used", "seen", "wrong"].map((table) => sql.exec(`SELECT * FROM ${table}`).toArray()));
+    for (const secret of ["1.1.1.1", "ravi", "Macintosh", "/p/asha"]) assert.ok(!all.includes(secret), secret);
+    // The same person once more is not another one, and tomorrow's secret is a new one.
+    await run(Effect.promise(() => fake.kept.getByName(site.nameFor(a.project)).note({ day: "9999-01-01", counts: { visits: 1 }, people: ["1.1.1.1 iPhone Mobile"], wrong: [] })));
+    assert.equal(sql.exec("SELECT * FROM seen").toArray().length, 1);
+    for (const bad of [{ "/api/orders": "x" }, { "POST /api/orders?id=1": "x" }, { "POST /api/x": "" }]) {
+      await a.change("Bad", { "hewr.json": JSON.stringify({ needs: {}, actions: bad }) });
+      assert.match((await run(parts.status(a.project))).problem?.text ?? "", /can’t read the list/);
+    }
   }),
   t.test("a service's keys go to the app online, survive an update, and show up nowhere else", async () => {
     const services = { whatsapp: { for: "Says when a repair is ready." }, email: { site: "api.example.com", keys: { EMAIL_KEY: { label: "API key" } } } };

@@ -184,6 +184,45 @@ export class Keeper extends DurableObject {
     if (services[service]) this.#set("services", { ...services, [service]: { ...services[service], perDay } });
   }
 
+  /**
+   * How the app is used, counted for each day. Who someone is can't be found back: a person is a scrambled number, with a secret that is
+   * new every day, only kept to not count them twice that day.
+   */
+  async note({ day, counts, people, wrong }) {
+    this.#exec("CREATE TABLE IF NOT EXISTS used (day TEXT, what TEXT, n INTEGER NOT NULL, PRIMARY KEY (day, what)) WITHOUT ROWID");
+    this.#exec("CREATE TABLE IF NOT EXISTS seen (who TEXT PRIMARY KEY) WITHOUT ROWID");
+    this.#exec("CREATE TABLE IF NOT EXISTS wrong (what TEXT, said TEXT, n INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (what, said)) WITHOUT ROWID");
+    let today = this.#get("today");
+    if (!today || today.day < day) {
+      today = { day, salt: base64(crypto.getRandomValues(new Uint8Array(16))) };
+      this.#set("today", today);
+      this.#exec("DELETE FROM seen");
+      this.#exec("DELETE FROM used WHERE day < ?", [new Date(Date.now() - 400 * DAY).toISOString().slice(0, 10)]);
+      this.#exec("DELETE FROM wrong WHERE at < ?", [Date.now() - 30 * DAY]);
+    }
+    const all = { ...counts };
+    for (const person of new Set(people)) {
+      const who = base64(await digest(`${today.salt} ${person}`)).slice(0, 16);
+      if (this.#exec("INSERT INTO seen (who) VALUES (?) ON CONFLICT DO NOTHING RETURNING who", [who]).toArray().length) all.people = (all.people ?? 0) + 1;
+    }
+    // Anyone can call an app, so what they can make up may not fill it.
+    const room = this.#exec("SELECT count(*) AS n FROM used WHERE day = ?", [day]).one().n < 300;
+    for (const [what, n] of Object.entries(all)) {
+      if (room) this.#exec("INSERT INTO used (day, what, n) VALUES (?, ?, ?) ON CONFLICT (day, what) DO UPDATE SET n = n + excluded.n", [day, what, n]);
+      else this.#exec("UPDATE used SET n = n + ? WHERE day = ? AND what = ?", [n, day, what]);
+    }
+    for (const { what, said } of wrong) this.#exec("INSERT INTO wrong (what, said, n, at) VALUES (?, ?, 1, ?) ON CONFLICT (what, said) DO UPDATE SET n = n + 1, at = excluded.at", [what, said, Date.now()]);
+    if (wrong.length) this.#exec("DELETE FROM wrong WHERE at < (SELECT at FROM wrong ORDER BY at DESC LIMIT 1 OFFSET 19)");
+  }
+  /** The counts since a day, and what went wrong lately. */
+  used(since) {
+    if (!this.#has("used")) return { counts: [], wrong: [] };
+    return {
+      counts: this.#exec("SELECT day, what, n FROM used WHERE day >= ?", [since]).toArray(),
+      wrong: this.#exec("SELECT what, said, n, at FROM wrong ORDER BY at DESC LIMIT 5").toArray(),
+    };
+  }
+
   /** Whether this may be sent, and with which keys. Counted first: a crash in between can't make it send more than allowed. */
   async allow({ names, host, spends }) {
     const [service, found] = Object.entries(this.#get("services", {})).find(([, one]) => names.every((name) => one.names.includes(name))) ?? [];
@@ -219,6 +258,9 @@ export class App extends WorkerEntrypoint {
     const data = this.#object(key).open(); // Not waited for: the first question travels along with it.
     return new Data((list) => data.batch(list));
   }
+  note(batch) {
+    return this.#object().note(batch);
+  }
   /** A request to another company, with stand-ins where its keys go. */
   async fetch(request) {
     const url = new URL(request.url);
@@ -249,7 +291,7 @@ export class App extends WorkerEntrypoint {
 }
 
 /** Hewr's own way in. Each computer has a key of its own, `DOOR_…`, that it can replace through the person's Cloudflare account. */
-const DOOR = new Set(["state", "apply", "schema", "page", "load", "mark", "back", "erase", "overview", "has", "remember", "give", "take", "limit"]);
+const DOOR = new Set(["state", "apply", "schema", "page", "load", "mark", "back", "erase", "overview", "has", "remember", "give", "take", "limit", "used"]);
 const digest = async (text) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
 async function isHewr(sent, env) {
   if (!sent) return false;

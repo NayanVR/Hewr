@@ -33,7 +33,7 @@ after(() => {
 type Kind = "database" | "files" | "queue";
 type Needs = Record<string, Kind>;
 /** An app that already has these in the account, and may be online with some of them. */
-async function app(needed: Needs, { has = {}, online = null }: { has?: Record<string, Kind | "old database">; online?: string[] | null } = {}) {
+async function app(needed: Needs, { has = {}, online = null }: { has?: Record<string, Kind>; online?: string[] | null } = {}) {
   const project = { id: randomUUID(), path: mkdtempSync(join(home, "app-")) };
   const short = site.nameFor(project);
   const needs = (list: Needs) => writeFileSync(join(project.path, "hewr.json"), JSON.stringify({ needs: Object.fromEntries(Object.entries(list).map(([k, type]) => [k, { type }])) }));
@@ -42,7 +42,6 @@ async function app(needed: Needs, { has = {}, online = null }: { has?: Record<st
   for (const [key, kind] of Object.entries(has)) {
     const name = `hewr-${short}-${key}`;
     if (kind === "files" || kind === "queue") await run(cloudflare.make(to(), kind, name));
-    else if (kind === "old database") fake.things.database.set(`${short}-${key}`, { name, uuid: `${short}-${key}` });
     else {
       await run(keeper.ensure(to()));
       await run(keeper.talk(to(), short, key, "apply", [{ name: "0001_a.sql", hash: "a", sql: "CREATE TABLE t (v); INSERT INTO t VALUES ('precious')" }]));
@@ -76,7 +75,7 @@ async function app(needed: Needs, { has = {}, online = null }: { has?: Record<st
 }
 
 test("what an app has, and what of it is needed", async () => {
-  const a = await app({ orders: "database", photos: "files", msgs: "queue", later: "database" }, { has: { orders: "database", photos: "files", msgs: "queue", before: "old database", sales: "database" }, online: ["database.orders", "queue.msgs", "database.gone"] });
+  const a = await app({ orders: "database", photos: "files", msgs: "queue", later: "database" }, { has: { orders: "database", photos: "files", msgs: "queue", before: "database", sales: "database" }, online: ["database.orders", "queue.msgs", "database.gone"] });
   const states = { "database.orders": "working", "files.photos": "working", "queue.msgs": "working", "database.later": "new", "database.sales": "unused", "database.before": "unused" };
   assert.deepEqual(await a.states(), states);
   a.needs({ msgs: "queue", gone: "database" });
@@ -87,7 +86,7 @@ test("what an app has, and what of it is needed", async () => {
 });
 
 test("only what was chosen by name is deleted, and never what the app online uses", async () => {
-  const a = await app({ orders: "database" }, { has: { orders: "database", sales: "database", before: "old database", photos: "files", msgs: "queue" }, online: ["database.orders", "database.sales"] });
+  const a = await app({ orders: "database" }, { has: { orders: "database", sales: "database", before: "database", photos: "files", msgs: "queue" }, online: ["database.orders", "database.sales"] });
   assert.equal(await a.plan(), null);
   assert.equal(await a.plan("database.orders", "database.sales", "database.nothing"), null);
   a.setOnline(["database.orders"]);
@@ -108,7 +107,7 @@ test("only what was chosen by name is deleted, and never what the app online use
 });
 
 test("an unreadable or hostile list, or an answer with something missing, deletes nothing", async () => {
-  const a = await app({ orders: "database" }, { has: { orders: "database", before: "old database" } });
+  const a = await app({ orders: "database" }, { has: { orders: "database", before: "files" } });
   for (const text of ["{", '{"needs":{"x":{"type":"server"}}}', '{"needs":{"${file(1)}":{"type":"queue"}}}', "{}"]) {
     writeFileSync(join(a.project.path, "hewr.json"), text);
     const view = await run(parts.plan(a.project, ["database.orders"]));
@@ -117,9 +116,9 @@ test("an unreadable or hostile list, or an answer with something missing, delete
   }
   a.needs({});
   fake.hidden.add(`hewr-${a.short}-before`);
-  assert.equal(await a.plan("database.before"), null);
+  assert.equal(await a.plan("files.before"), null);
   fake.hidden.clear();
-  assert.equal((await a.states())["database.before"], "unused");
+  assert.equal((await a.states())["files.before"], "unused");
 });
 
 test("only the plan on screen can be applied, once", async () => {

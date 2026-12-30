@@ -24,22 +24,6 @@ export const inKeeper = (to: cloudflare.Connection, app: string, key: string): S
   page: ({ name }, from) => keeper.talk<Page>(to, app, key, "page", name, from),
 });
 
-const MANY = 2_000;
-const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
-export const inD1 = (to: cloudflare.Connection, id: string): Source => ({
-  schema: Effect.map(
-    cloudflare.query(to, id, "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name <> '_hewr_steps'"),
-    (all) => ({ tables: all.filter(({ type }) => type === "table"), rest: all.filter(({ type }) => type !== "table") }),
-  ),
-  page: ({ name, sql }, from) => {
-    const counted = /without\s+rowid/i.test(sql);
-    const asked = counted
-      ? `SELECT * FROM ${quote(name)} LIMIT ${MANY} OFFSET ${from ?? 0}`
-      : `SELECT rowid AS _hewr_row, * FROM ${quote(name)} ${from === null ? "" : `WHERE rowid > ${from}`} ORDER BY rowid LIMIT ${MANY}`;
-    return Effect.map(cloudflare.query(to, id, asked), (rows) => ({ rows, next: rows.length < MANY ? null : counted ? (from ?? 0) + MANY : rows.at(-1)._hewr_row }));
-  },
-});
-
 /** Whether a step could remove, rename or overwrite what is saved. Texts, names and comments don't count, and "ON DELETE CASCADE" describes a link between tables. */
 const RISKY = /\b(drop|delete|truncate|update|replace|rename)\b/i;
 const LINK = /\bon\s+(?:delete|update)\b/gi;

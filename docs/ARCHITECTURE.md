@@ -187,12 +187,12 @@ Each new screen gets looked at in light, dark and at 860 px before it replaces a
 
 | Today | Becomes | Why |
 |---|---|---|
-| D1 | The Keeper. Done for new apps | Section 2 |
+| D1 | Done: the Keeper | Section 2 |
 | OpenTofu | Gone since 2026-12-30 | It made three kinds of things that can be made with one request each. It cost a 73 MB download, 325 MB on disk and a second record to keep true, and it was where the first real user got stuck. With the Keeper there is almost nothing left for it. `checkPlan`'s rule stays: nothing is deleted unless named |
 | Keys in the app's Worker | Done: keys in the Keeper, sealed with a secret of its Worker | Limits and safe preview |
 | `isRisky`, a search for words | Done: the rehearsal, on the person's computer. A copy in the Keeper would use up the free 100,000 writes a day | It misses renaming |
 | Data changed first, then the app sent | Done: files sent first, then the data, then the app | A failed upload left the old app on changed data |
-| Apps online with D1 | Keep working; moved with the same copy as any move | |
+| Apps online with D1 | No longer supported since 2026-12-30: nobody but the maker had one | |
 
 ## 9. Tried, and not yet
 
@@ -241,7 +241,7 @@ Each step is useful by itself, and is done when its test passes.
 | 0 | Close today's gaps: refuse an update that removes or renames, until 3 exists | **Done 2026-12-30** |
 | 1 | Keeper on a real account, with a throwaway app | **Passed 2026-12-30** for speed, safety, going back and timers. The free room is still to be measured |
 | 2 | Keeper in the preview and online for new apps; OpenTofu out | **Done 2026-12-30**, against the stand-in. Still to do on a real account |
-| 3 | The safe update: rehearsal, old version ready, copies | **Mostly done 2026-12-30**: rehearsal, going back in time, and the old version back by itself. Not yet: daily copies, the bin, trying the new version beside the old one, and moving apps that are online with D1 |
+| 3 | The safe update: rehearsal, old version ready, copies | **Mostly done 2026-12-30**: rehearsal, going back in time, and the old version back by itself. Not yet: daily copies, the bin, trying the new version beside the old one |
 | 4 | Node as a home, and "Take everything with you" | The move there and back runs in the tests |
 | 5 | Make and Live | A person who has never seen Hewr puts an app online without help |
 | 6 | Free room, bin, live updates, home-screen apps | |

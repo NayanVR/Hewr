@@ -131,8 +131,8 @@ and what is free instead. The words for services Hewr knows come from `GUIDES` f
 Between an app and everything that matters stands a small program of ours, `runtime/keeper.mjs`. The AI writes the app; it never
 writes, changes or gets around the Keeper. Why it exists is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-- **`around.mjs` is built into every app's server.** It gives the app an `env` with databases that work like D1, and looks at what
-  goes out through `fetch`. An app can't tell that there is a Keeper, so older apps run on it unchanged.
+- **`around.mjs` is built into every app's server.** It gives the app an `env` with databases that work like Cloudflare's D1, which every AI knows how to use, and looks at what
+  goes out through `fetch`. An app without a server of its own gets a tiny one, for counting its visits.
 - **Keys are stand-ins.** The app has `hewr.WHATSAPP_TOKEN.key`. The Keeper puts the real one in, in the address, a header or the
   body, only for the host in `known.mjs` or under `site` in `hewr.json`, and up to a limit a day. A key marked `open` is given as it is.
 - **The preview runs the same Keeper**, without keys. What the app wants to send is shown under the preview, and `pretend.mjs` answers
@@ -148,8 +148,7 @@ hewr.json  →  parts.ts: compare with what exists  →  the user reads what is 
 
 `{ "needs": { "orders": { "type": "database", "label": "Orders" } } }`. Types are `database` (in the Keeper), `files` (R2) and
 `queue` (Queues), all in the user's own Cloudflare account. Hewr keeps no record of its own: names are fixed per app, so what exists is
-looked up each time, and after a crash nothing is made twice. An app from before the Keeper keeps its D1 database: `everything` finds it
-by name, and `release` connects it as before.
+looked up each time, and after a crash nothing is made twice.
 
 A part that the version online still uses is never removed: that version has to be replaced first.
 
@@ -185,6 +184,20 @@ WhatsApp, payments, email: `"services": { "whatsapp": { "for": "Tells customers 
 - When the account has no timer left, the app does go online. The page says what is missing, and updating again finishes it.
 - Free accounts allow 10 ms of computing and 50 calls to other companies each time, so the AI is told to do at most 40.
 - A new timer can take 15 minutes to start. Limits checked 2026-12-29 on developers.cloudflare.com. Tried on a real account 2026-12-29: runs at 9:00, 9:15 and 9:30 each came 17 seconds late, one failing on purpose, and taking the app offline left nothing behind.
+
+### How it is used
+
+Every app online is counted, without the AI or the person doing anything (`around.mjs`, `note` and `used` in `keeper.mjs`, `Used.tsx`).
+
+- **The page says when it was opened**, with a line that `build.mjs` adds to it. The server counts visits, people, phone or computer, country and the
+  website whose link was used. Not the address of that page, only the site.
+- **What people do is named in `hewr.json`**: `"actions": { "POST /api/orders": "Placed an order" }`. Only what is on that list is counted, so an address with
+  someone's name or a secret in it is never kept. Requests that fail don't count.
+- **Nobody can be recognised.** No cookies. A person is a scrambled number made with a secret that is new every day, and is forgotten the next day. That is also why
+  people can be counted for each day, but not over a month.
+- **What went wrong** is kept with the error, for the owner, with one button that hands it to the AI. At most 20 kinds, for 30 days.
+- Told to the Keeper in one go, two seconds after the first, so a busy app hardly uses more of its free room. If that is full, counting stops and the app goes on.
+- Anyone can call an app, so a visit can be made up. Good enough to see how things go, not to pay someone by.
 
 ### Cards in the chat
 
@@ -252,7 +265,7 @@ API directly. `/api/_hewr` is answered by `around.mjs` and says which version is
 - **The steps are the AI's, so they run in a process of their own** (`runtime/rehearse.mjs`) that is stopped after two minutes and can't open
   another file: SQLite's own limit `attach = 0`. The copy is a file without a name and disappears with the process.
 - **Every update of an app in the Keeper notes a moment first**: how everything saved was, and which version was online. Going back to it puts both
-  back, after a yes, and notes a moment itself. Cloudflare keeps them for 30 days. Older apps with D1 don't have this.
+  back, after a yes, and notes a moment itself. Cloudflare keeps them for 30 days.
 - **The build that is online is kept** in `~/.hewr/parts/<id>/live`. When the next one answers with nothing but errors for half a minute, this one goes back and what
   people saved stays: steps only add, so the old version can always work with it. No answer at all changes nothing: that may be the internet here.
   It sees a server that doesn't start or can't reach its data, not a mistake further inside.

@@ -53,10 +53,11 @@ function entryPlugin(root) {
   const path = (file) => JSON.stringify(file.replaceAll("\\", "/"));
   const ours = (file) => path(join(import.meta.dirname, file));
   const server = path(join(root, "server/index.ts"));
+  const there = hasServer(root); // Without one, there still is something to count the visits.
   const code = `import { around } from ${ours("around.mjs")};
-import app from ${server};
+${there ? `import app from ${server};` : "const app = { fetch: () => new Response(null, { status: 404 }) };"}
 import { withSchedules } from ${ours("schedule.mjs")};
-export * from ${server};
+${there ? `export * from ${server};` : ""}
 export default around(${all.length ? `withSchedules(app, ${JSON.stringify(all)}, "${bindingOf(database)}")` : "app"});`;
   return {
     name: ENTRY,
@@ -106,9 +107,6 @@ export async function bundleServer(vite, root) {
 /** What the server knows a part by: `order-photos` is `env.ORDER_PHOTOS`. */
 export const bindingOf = (key) => key.toUpperCase().replaceAll("-", "_");
 
-/** How the last time of each went. */
-export const RUNS = "SELECT name, at, state, said FROM _hewr_runs";
-
 const STEP = /^\d{4}_[a-z0-9_-]+\.sql$/;
 /** The steps that made a database what it is, oldest first: `server/migrations/<key>/0001_name.sql`. */
 export function readSteps(root, key) {
@@ -124,8 +122,6 @@ export function readSteps(root, key) {
     });
 }
 
-export const STEPS_TABLE = "CREATE TABLE IF NOT EXISTS _hewr_steps (name TEXT PRIMARY KEY, hash TEXT NOT NULL, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)";
-export const STEPS_DONE = "SELECT name, hash FROM _hewr_steps";
 /** Which steps still have to be done, and the first one that was rewritten after it had been done. */
 export function compareSteps(steps, done) {
   const hashes = new Map(done.map(({ name, hash }) => [name, hash]));
@@ -134,5 +130,3 @@ export function compareSteps(steps, done) {
     rewritten: steps.find(({ name, hash }) => hashes.has(name) && hashes.get(name) !== hash)?.name ?? null,
   };
 }
-/** One step and the note that it was done, sent as one piece: D1 does both or neither. Names and hashes hold no quotes. */
-export const stepSql = ({ name, sql, hash }) => `${sql}\n;INSERT INTO _hewr_steps (name, hash) VALUES ('${name}', '${hash}');`;

@@ -156,4 +156,5 @@ export type Overview = {
   moments: { at: number; key: string; moment: string; what: string; sha: string }[];
 };
 export type State = { steps: { name: string; hash: string }[]; runs: { name: string; at: number; state: "running" | "done" | "failed"; said: string }[] };
+export type Used = { counts: { day: string; what: string; n: number }[]; wrong: { what: string; said: string; n: number; at: number }[] };
 export const NOTHING: Overview = { databases: [], services: [], moments: [] };

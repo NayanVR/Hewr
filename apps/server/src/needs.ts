@@ -40,6 +40,16 @@ const NeedsFile = Schema.fromJsonString(
         }),
       ),
     ),
+    /** What people do in it, by the request that does it, in words for the person whose app it is. */
+    actions: Schema.optional(
+      Schema.Record(Schema.String, words(60)).check(
+        Schema.makeFilter((actions) => {
+          const bad = Object.keys(actions).find((asked) => !/^(GET|POST|PUT|PATCH|DELETE) \/api(\/([\w-]+|\*))+$/.test(asked));
+          if (bad !== undefined) return `"${bad}" is not like "POST /api/orders/*/paid"`;
+          return Object.keys(actions).length <= 30 || "At most 30 actions";
+        }),
+      ),
+    ),
     needs: Schema.Record(
       Schema.String,
       Schema.Struct({ type: PartKind, label: Schema.optional(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(40))) }),
@@ -58,17 +68,17 @@ const NeedsFile = Schema.fromJsonString(
 export const KINDS: Record<PartKind, { holdsData: boolean; what: string; cost: string }> = {
   database: {
     holdsData: true,
-    what: "A place in your Cloudflare account to keep your app’s information. Cloudflare can bring back how it was at any moment of the last 30 days.",
-    cost: "Free up to 5 GB and 100,000 saves a day, for all your apps together. On Cloudflare’s free plan it stops there instead of billing you. The paid plan has more room, from $5 a month.",
+    what: "Keeps what people save, in your own Cloudflare account.",
+    cost: "Free up to 5 GB and 100,000 saves a day. On Cloudflare’s free plan it then pauses instead of billing you.",
   },
   files: {
     holdsData: true,
-    what: "A place in your Cloudflare account to keep photos and files.",
+    what: "Keeps photos and files, in your own Cloudflare account.",
     cost: "Free up to 10 GB, then about $0.02 a month for each extra GB. Cloudflare asks for a card first.",
   },
   queue: {
     holdsData: false,
-    what: "A waiting line, so nothing gets lost when your app is busy.",
+    what: "A waiting line, for when your app is busy.",
     cost: "Free for about 3,000 messages a day. More needs Cloudflare’s paid plan, from $5 a month.",
   },
 };
@@ -93,6 +103,7 @@ const read = (path: string) => {
   }).pipe(Effect.mapError((detail) => new Problem("Hewr can’t read the list of what this app needs, so it won’t change anything.", `hewr.json: ${detail}`)));
 };
 export const readServices = (path: string) => Effect.map(read(path), ({ services = {} }) => new Map(Object.entries(services)));
+export const readActions = (path: string) => Effect.map(read(path), ({ actions = {} }) => actions);
 export const readNeeds = Effect.fnUntraced(function* (path: string) {
   const { needs } = yield* read(path);
   return new Map(Object.entries(needs).map(([key, n]): [string, Need] => [idOf(n.type, key), { kind: n.type, key, label: n.label }]));

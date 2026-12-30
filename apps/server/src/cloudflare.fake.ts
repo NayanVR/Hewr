@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { DatabaseSync } from "node:sqlite";
 import { loadWorker, objects } from "./workers.fake.ts";
 
 /**
@@ -13,22 +12,11 @@ export type FakeThing = Record<string, unknown> & { name: string };
 export type FakeScript = { id: string; tags: string[]; modified_on: string; metadata: any; code: string | null; worker: ((path: string, init?: RequestInit) => Promise<Response>) | null; wake?: (time: number) => Promise<void>; files: Record<string, string>; public: boolean; secrets: Record<string, string>; timers: string[] };
 export const ACCOUNT = "0123456789abcdef0123456789abcdef";
 
-/** As much of D1 as an app from before the Keeper needs. */
-const d1 = (db: DatabaseSync) => {
-  const prepare = (sql: string, values: any[] = []): any => ({
-    bind: (...next: any[]) => prepare(sql, next),
-    run: async () => ({ meta: { changes: Number(db.prepare(sql).run(...values).changes) } }),
-    all: async () => ({ results: db.prepare(sql).all(...values) }),
-  });
-  return { prepare };
-};
-
 export async function fakeCloudflare(port = 0) {
   const stamp = "2026-01-01T00:00:00Z";
-  const things = { database: new Map<string, FakeThing>(), queues: new Map<string, FakeThing>(), buckets: new Map<string, FakeThing>() };
+  const things = { queues: new Map<string, FakeThing>(), buckets: new Map<string, FakeThing>() };
   const scripts = new Map<string, FakeScript>();
   const files = new Map<string, { type: string; content: Buffer }>();
-  const databases = new Map<string, DatabaseSync>();
   /** What the Keeper holds: the real code of it, on SQLite here. */
   const kept = objects();
   let keeper: any = null;
@@ -44,11 +32,6 @@ export async function fakeCloudflare(port = 0) {
     subdomain: null as string | null,
     /** Free accounts have five for all apps together. */
     timersLeft: 5,
-    /** What is in a database: real SQLite, kept in memory. */
-    database: (id: string) => {
-      if (!databases.has(id)) databases.set(id, new DatabaseSync(":memory:"));
-      return databases.get(id)!;
-    },
     account: ACCOUNT,
     requests: [] as string[],
     /** What signing in gave last. Older ones no longer work, like at the real one. */
@@ -84,7 +67,6 @@ export async function fakeCloudflare(port = 0) {
     now();
     for (const binding of metadata.bindings ?? []) {
       if (binding.type === "json") env[binding.name] = binding.json;
-      if (binding.type === "d1") env[binding.name] = d1(fake.database(binding.id));
       if (binding.type === "queue") env[binding.name] = { send: async () => {} };
       if (binding.type === "durable_object_namespace") env[binding.name] = kept;
       if (binding.type === "service") env[binding.name] = new keeper[binding.entrypoint]({ props: binding.props }, keeper.env);
@@ -217,37 +199,22 @@ export async function fakeCloudflare(port = 0) {
       consumers.set(queue[1]!, request.method === "DELETE" ? list.filter((c) => c.consumer_id !== queue[2]) : list);
       return ok(consumers.get(queue[1]!));
     }
-    const asked = /^\/d1\/database\/([^/]+)\/query$/.exec(path);
-    if (asked) {
-      const db = fake.database(asked[1]!);
-      const { sql } = JSON.parse(raw) as { sql: string };
-      try {
-        if (/^select/i.test(sql)) return ok([{ results: db.prepare(sql).all() }]);
-        db.exec(`BEGIN; ${sql}\n; COMMIT`);
-        return ok([{ results: [] }]);
-      } catch (error) {
-        if (db.isTransaction) db.exec("ROLLBACK");
-        return fail(400, 7500, (error as Error).message);
-      }
-    }
-    const match = /^\/accounts\/([^/]+)\/(?:d1\/(database)|(queues)|r2\/(buckets))(?:\/([^/]+))?$/.exec(url.pathname);
+    const match = /^\/accounts\/([^/]+)\/(?:(queues)|r2\/(buckets))(?:\/([^/]+))?$/.exec(url.pathname);
     if (!match || match[1] !== fake.account) return fail(404, 7003, "No route");
-    const kind = (match[2] ?? match[3] ?? match[4]) as keyof typeof things;
+    const kind = (match[2] ?? match[3]) as keyof typeof things;
     const all = things[kind];
-    const id = match[5];
+    const id = match[4];
     if (request.method === "POST" && !id) {
       const body = JSON.parse(raw);
       const made =
-        kind === "database"
-          ? { name: body.name, uuid: randomUUID(), created_at: stamp, version: "production", num_tables: 0, file_size: 0 }
-          : kind === "queues"
+        kind === "queues"
             ? {
                 name: body.queue_name, queue_name: body.queue_name, queue_id: randomUUID().replaceAll("-", ""), created_on: stamp, modified_on: stamp,
                 producers: [], consumers: [], producers_total_count: 0, consumers_total_count: 0,
                 settings: { delivery_delay: 0, message_retention_period: 86_400, delivery_paused: false },
               }
             : { name: body.name, creation_date: stamp, location: "APAC", storage_class: "Standard", jurisdiction: "default" };
-      all.set(String("uuid" in made ? made.uuid : "queue_id" in made ? made.queue_id : made.name), made);
+      all.set(String("queue_id" in made ? made.queue_id : made.name), made);
       await fake.onCreated?.();
       return ok(made);
     }

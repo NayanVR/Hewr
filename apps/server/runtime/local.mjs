@@ -1,6 +1,6 @@
 // Runs the app's server in the preview, on Cloudflare's own runtime, with the same Keeper as online. Everything is on this computer.
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -32,20 +32,6 @@ async function prepare(keeper, key, steps) {
     await keeper(key, "erase");
     await run(); // Fails for real if the steps themselves are wrong.
   }
-}
-
-/** What was typed in before there was a Keeper, moved over once. */
-async function bring(db, keeper, key) {
-  const all = async (sql) => (await db.prepare(sql).all()).results;
-  const parts = await all("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'");
-  const tables = parts.filter(({ type }) => type === "table");
-  if (!tables.length || (await keeper(key, "schema")).tables.length) return;
-  const rows = {};
-  for (const { name } of tables) {
-    rows[name] = await all(`SELECT * FROM "${name.replaceAll('"', '""')}"`);
-    for (const row of rows[name]) for (const field in row) if (Array.isArray(row[field])) row[field] = { base64: Buffer.from(row[field]).toString("base64") };
-  }
-  await keeper(key, "load", { tables, rest: parts.filter(({ type }) => type !== "table"), rows });
 }
 
 /** `runtime` gives the folder the runtime is installed in; asked only once an app has a server. `show` is told what would have been sent. */
@@ -82,8 +68,6 @@ export function localServer({ vite, root, port, data, keys, runtime, report: tel
       pathToFileURL(createRequire(join(await runtime(), "package.json")).resolve("miniflare")).href
     );
     const of = (type, value = (key) => key) => Object.fromEntries(needs.filter(([, need]) => need.type === type).map(([key]) => [bindingOf(key), value(key)]));
-    const moved = join(data, "moved");
-    const old = existsSync(join(data, "d1")) && !existsSync(moved) ? of("database") : {};
     const both = { compatibilityDate: RUNTIME.date, compatibilityFlags: RUNTIME.flags };
     const options = convertV4MiniflareOptions({
       workers: [
@@ -106,7 +90,6 @@ export function localServer({ vite, root, port, data, keys, runtime, report: tel
           modules: ["keeper.mjs", "standin.mjs"].map(ours),
           bindings: { DOOR_HERE: door, SEAL: seal },
           durableObjects: { KEEPER: { className: "Keeper", useSQLite: true } },
-          d1Databases: old,
           serviceBindings: {
             PRETEND: async (request) => {
               const service = request.headers.get("x-hewr-service");
@@ -124,8 +107,6 @@ export function localServer({ vite, root, port, data, keys, runtime, report: tel
     if (mf) await mf.setOptions(options);
     else mf = new Miniflare(options);
     url = await mf.ready;
-    for (const [binding, key] of Object.entries(old)) await bring(await mf.getD1Database(binding, "keeper"), keeper, key);
-    if (Object.keys(old).length) writeFileSync(moved, "");
     for (const { service, host, keys: names, connected } of services) {
       const values = connected ? Object.fromEntries(names.map((name) => [name, secrets[name]])) : null;
       await keeper(undefined, "give", service, { host, names, values, perDay: PER_DAY });

@@ -57,6 +57,11 @@ It runs on Cloudflare Workers, in the person's own account, and the preview runs
   at once, signing in can briefly answer 503, so let the screen try again twice, a second apart, before it says anything. If the person wants something open that looks private, say so plainly.
 - Show loading, empty and failed states for everything that comes from the server.
 
+# Counting how it is used
+Hewr counts by itself how many people open the app online, and shows the person that. What they do in it, you name: \`"actions":{"POST /api/orders":"Placed an order","POST /api/orders/*/paid":"Marked an order as paid"}\`
+in \`hewr.json\`, beside \`needs\`. \`*\` stands for one changing piece, like an id. List the five to ten things this person would want to know about, at most 30, and keep the list
+right when the server changes. Never build your own visitor counting, and never add Google Analytics or the like unless they ask for it.
+
 # Doing things by itself
 For reminders, a daily summary, monthly bills or tidying up, the app can do things at set times without anyone opening it. Say so in
 \`hewr.json\`: \`"schedules":{"reminders":{"label":"Reminders","for":"Tells tomorrow's customers to pick up their order.","at":"18:00","zone":"${ZONE}"}}\`.

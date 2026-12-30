@@ -77,16 +77,84 @@ function envFor(env) {
   return own;
 }
 
+/* ---------- how it is used ---------- */
+
+/** What people do in it, as the app's own list calls it: only what is named there is ever counted, so no address with someone's details is. */
+const ACTIONS = Object.entries(HEWR.actions ?? {}).map(([asked, label]) => {
+  const [method, path] = asked.split(" ");
+  return { method, label, path: new RegExp(`^${path.replace(/[^\w/*-]/g, "").replaceAll("*", "[^/]+")}/?$`) };
+});
+const PAUSE = 2_000;
+let batch = null;
+/** Told to the Keeper together, a moment later, so that a busy app doesn't use up what an account may do in a day. Only online: the preview has no time zone. */
+function note(ctx, { counts = [], person, wrong }) {
+  if (!HEWR.zone || !counts.length) return;
+  if (!batch) {
+    const mine = (batch = { day: new Intl.DateTimeFormat("en-CA", { timeZone: HEWR.zone }).format(), counts: {}, people: [], wrong: [] });
+    ctx.waitUntil(
+      new Promise((resolve) => setTimeout(resolve, PAUSE))
+        .then(() => ((batch = null), KEEPER.note(mine)))
+        .catch(() => {}), // Counting never gets in the way of the app.
+    );
+  }
+  for (const what of counts) batch.counts[what] = (batch.counts[what] ?? 0) + 1;
+  if (person && batch.people.length < 500) batch.people.push(person);
+  if (wrong && batch.wrong.length < 20) batch.wrong.push(wrong);
+}
+const failed = (what, error, env) => {
+  let said = String(error?.message ?? error);
+  for (const value of Object.values(env)) if (typeof value === "string" && value) said = said.replaceAll(value, "•••");
+  return { what, said: said.slice(0, 300) };
+};
+/** The page was opened. It says so itself, once each time. */
+async function opened(request, ctx) {
+  const url = new URL(request.url);
+  if (request.headers.get("origin") !== url.origin) return;
+  const { from } = await request.json();
+  const { host } = from ? new URL(from) : url;
+  const agent = request.headers.get("user-agent") ?? "";
+  note(ctx, {
+    person: `${request.headers.get("cf-connecting-ip")} ${agent}`,
+    counts: ["visits", `on:${/Mobi|Android/i.test(agent) ? "phone" : "computer"}`, ...(host && host !== url.host ? [`from:${host.replace(/^www\./, "").slice(0, 60)}`] : []), ...(request.cf?.country ? [`in:${request.cf.country}`] : [])],
+  });
+}
+
 export function around(app) {
   const server = {
     ...app,
     async fetch(request, env, ctx) {
-      if (new URL(request.url).pathname !== "/api/_hewr") return app.fetch(request, envFor(env), ctx);
+      const { pathname } = new URL(request.url);
+      if (pathname !== "/api/_hewr") {
+        const what = `${request.method} /api/${pathname.split("/")[2] ?? ""}`;
+        try {
+          const answer = await app.fetch(request, envFor(env), ctx);
+          if (answer.status >= 500) note(ctx, { counts: ["wrong"], wrong: { what, said: `Answered ${answer.status}` } });
+          else if (answer.status < 400) note(ctx, { counts: ACTIONS.filter(({ method, path }) => method === request.method && path.test(pathname)).map(({ label }) => `did:${label}`) });
+          return answer;
+        } catch (error) {
+          note(ctx, { counts: ["wrong"], wrong: failed(what, error, env) });
+          throw error;
+        }
+      }
+      if (request.method === "POST") {
+        await opened(request, ctx).catch(() => {});
+        return new Response(null, { status: 204 });
+      }
       // Hewr asks this after putting a version online: is it this one, and does it reach what it needs?
       await Promise.all(Object.values(HEWR.databases ?? {}).map((key) => database(key).prepare("SELECT 1").run()));
       return Response.json({ version: HEWR.version ?? null }, { headers: { "cache-control": "no-store" } });
     },
   };
-  for (const name of ["queue", "scheduled"]) if (app[name]) server[name] = (event, env, ctx) => app[name](event, envFor(env), ctx);
+  if (app.scheduled) server.scheduled = (event, env, ctx) => app.scheduled(event, envFor(env), ctx); // Notes itself how it went.
+  if (app.queue) {
+    server.queue = async (event, env, ctx) => {
+      try {
+        return await app.queue(event, envFor(env), ctx);
+      } catch (error) {
+        note(ctx, { counts: ["wrong"], wrong: failed("queue", error, env) });
+        throw error;
+      }
+    };
+  }
   return server;
 }

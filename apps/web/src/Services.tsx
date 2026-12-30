@@ -13,8 +13,8 @@ import { useApp } from "./store.ts";
 type Where = "online" | "preview";
 const STATE: Record<Service["online"], string> = {
   connected: "Connected",
-  needed: "Not connected yet. Your app works without it until you do.",
-  offline: "Put your app online first, then connect it.",
+  needed: "Not connected",
+  offline: "Connect it once your app is online",
   unknown: "Couldn’t be checked",
 };
 
@@ -23,71 +23,78 @@ export const Services = ({ view, work }: { view: PartsView; work: Work }) => (
   <ul className="divide-y rounded-xl border">
     {view.services.map((service) => (
       <li key={service.key} className="p-3.5">
-        <ServiceCard service={service} work={work} />
+        <ServiceCard service={service} work={work} brief />
       </li>
     ))}
   </ul>
 );
 
-/** The same card for each, whatever it is, on the Online page and in the chat: what it does, how it stands, what to do next. */
-export function ServiceCard({ service, work }: { service: Service; work: Work }) {
+/** The same card for each, whatever it is, on the Online page and in the chat. `brief`: only how it stands and what to do next, with the rest a click away. */
+export function ServiceCard({ service, work, brief = false }: { service: Service; work: Work; brief?: boolean }) {
   const { id, doing, go } = work;
-  const { key, label, about, cost, prices, before, online, whose, limit, preview } = service;
+  const { key, label, about, online, whose, limit, preview } = service;
   const disconnect = (where: Where) => go("services", "Disconnecting…", api("services.disconnect", { id, service: key, where }));
-  const Icon = online === "connected" ? CircleCheck : CircleDashed;
+  const connected = online === "connected";
+  const Icon = connected ? CircleCheck : CircleDashed;
+  const reached = connected && limit && limit.today >= limit.perDay;
   return (
     <div className="flex items-start gap-3">
-      <Icon size={16} aria-hidden className={`mt-0.5 shrink-0 ${online === "connected" ? "text-app" : "text-muted-foreground"}`} />
+      <Icon size={16} aria-hidden className={`mt-0.5 shrink-0 ${connected ? "text-app" : "text-muted-foreground"}`} />
       <div className="min-w-0 flex-1 space-y-2">
-        <div>
-          <h3 className="font-medium">{label}</h3>
-          {about && <p>{about}</p>}
-          <p className="text-muted-foreground">{online === "connected" && whose ? `Connected: ${whose}` : online === "offline" && limit ? "Still connected, for when your app is online again." : STATE[online]}</p>
-          {cost && (
-            <p className="text-muted-foreground">
-              <span className="font-medium">Cost: </span>
-              {cost}{" "}
-              {prices && (
-                <a className="underline underline-offset-4" href={prices} target="_blank" rel="noreferrer">
-                  See all prices
-                </a>
-              )}
+        <div className="flex items-start gap-3">
+          <div className="min-w-0 flex-1">
+            <h3 className="font-medium">{label}</h3>
+            {about && !brief && <p>{about}</p>}
+            <p className={reached ? "text-destructive" : "text-muted-foreground"}>
+              {reached ? `Paused until tomorrow: ${limit.perDay} sent today` : connected && whose ? whose : online === "offline" && limit ? "Connected again when your app is online" : STATE[online]}
             </p>
-          )}
-          {online !== "connected" && !limit && before.length > 0 && (
-            <div className="mt-2 text-muted-foreground">
-              <p className="font-medium">Good to know first</p>
-              <ul className="list-disc space-y-1 pl-5">
-                {before.map((line) => (
-                  <li key={line}>{line}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </div>
-        {online === "connected" && limit && <Limit key={limit.perDay} service={key} label={label} limit={limit} work={work} />}
-        {!doing && (online === "needed" || online === "connected") && (
-          <div className="flex flex-wrap gap-2">
-            <Connect service={service} where="online" id={id} button={online === "needed" ? `Connect ${label}…` : "Use another account…"} />
-            {online === "connected" && <Disconnect label={label} onConfirm={() => disconnect("online")} />}
           </div>
-        )}
-        <div className="flex flex-wrap items-center gap-x-2 border-t pt-2 text-muted-foreground">
-          <p className="min-w-40 flex-1">{preview ? "The preview uses its own keys, so what you try there is really sent, at most 20 a day." : "In the preview you see what would be sent. Nobody gets it."}</p>
-          {!doing &&
-            (preview ? (
-              <Button variant="ghost" size="sm" onClick={() => disconnect("preview")}>
-                Stop that
-              </Button>
-            ) : (
-              <Connect service={service} where="preview" id={id} button="Try it for real…" />
-            ))}
+          {!doing && online === "needed" && <Connect service={service} where="online" id={id} button="Connect…" />}
         </div>
+        {!brief && !connected && <Facts service={service} />}
+        <details className="text-muted-foreground">
+          <summary>{connected ? "Limit and settings" : "More"}</summary>
+          <div className="mt-2 space-y-3">
+            {about && brief && <p>{about}</p>}
+            {connected && limit && <Limit key={limit.perDay} service={key} label={label} limit={limit} work={work} />}
+            {(brief || connected) && <Facts service={service} />}
+            {!doing && (
+              <div className="flex flex-wrap gap-2">
+                {connected && <Connect service={service} where="online" id={id} button="Use another account…" />}
+                {connected && <Disconnect label={label} onConfirm={() => disconnect("online")} />}
+                {preview ? (
+                  <Button variant="ghost" size="sm" onClick={() => disconnect("preview")}>
+                    Stop sending from the preview
+                  </Button>
+                ) : (
+                  <Connect service={service} where="preview" id={id} button="Really send from the preview…" />
+                )}
+              </div>
+            )}
+          </div>
+        </details>
         <Doing work={work} about="services" />
       </div>
     </div>
   );
 }
+
+/** What it costs and takes: what someone wants to know before they decide. */
+const Facts = ({ service: { cost, prices, before, online } }: { service: Service }) => (
+  <div className="space-y-1 text-muted-foreground">
+    {cost && (
+      <p>
+        {cost}{" "}
+        {prices && (
+          <a className="underline underline-offset-4" href={prices} target="_blank" rel="noreferrer">
+            All prices
+          </a>
+        )}
+      </p>
+    )}
+    {online !== "connected" && before.map((line) => <p key={line}>{line}</p>)}
+  </div>
+);
 
 /** So that a mistake in the app can't run up a bill, or send people hundreds of messages. */
 function Limit({ service, label, limit: { perDay, today }, work }: { service: string; label: string; limit: NonNullable<Service["limit"]>; work: Work }) {
@@ -108,7 +115,7 @@ function Limit({ service, label, limit: { perDay, today }, work }: { service: st
           Save
         </Button>
       ) : (
-        <span className={today >= perDay ? "text-destructive" : "text-muted-foreground"}>{today >= perDay ? "Reached. It sends again tomorrow, or when you allow more." : `${today} in the last day`}</span>
+        <span>{today} in the last day</span>
       )}
     </form>
   );
@@ -141,16 +148,24 @@ function Connect({ service, where, id, button }: { service: Service; where: Wher
         setRefused(null);
       }}
     >
-      <DialogTrigger render={<Button variant={where === "online" ? "outline" : "ghost"} size={where === "online" ? "default" : "sm"} />}>{button}</DialogTrigger>
+      <DialogTrigger render={<Button variant="outline" size="sm" />}>{button}</DialogTrigger>
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{where === "online" ? `Connect ${label}` : `Try ${label} in the preview`}</DialogTitle>
           <DialogDescription>
             {where === "online"
-              ? "This goes straight into your own Cloudflare account and is locked away there. Your app can use it, but never sees it, and neither does the AI."
-              : "The preview already shows what would be sent. With keys it’s really sent, at most 20 a day, and may cost money, so use a test account if you have one. This is kept on this computer only, and the AI isn’t shown it."}
+              ? "Locked away in your own Cloudflare account. Neither the AI nor your app ever sees it."
+              : "Messages are then really sent, at most 20 a day, and may cost money. Kept on this computer only."}
           </DialogDescription>
         </DialogHeader>
+        {where === "online" && (service.cost || service.before.length > 0) && (
+          <details className="text-muted-foreground">
+            <summary>What it costs and what you need</summary>
+            <div className="mt-2">
+              <Facts service={service} />
+            </div>
+          </details>
+        )}
         {steps.length > 0 && (
           <ol className="list-decimal space-y-2 pl-5">
             {steps.map(({ text, link }) => (
@@ -188,7 +203,7 @@ function Connect({ service, where, id, button }: { service: Service; where: Wher
 
 const Disconnect = ({ label, onConfirm }: { label: string; onConfirm: () => void }) => (
   <AlertDialog>
-    <AlertDialogTrigger render={<Button variant="ghost" />}>Disconnect…</AlertDialogTrigger>
+    <AlertDialogTrigger render={<Button variant="ghost" size="sm" />}>Disconnect…</AlertDialogTrigger>
     <AlertDialogContent>
       <AlertDialogHeader>
         <AlertDialogTitle>Disconnect {label}?</AlertDialogTitle>

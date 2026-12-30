@@ -58,6 +58,15 @@ Mona Sans, one family. Indian scripts use the computer's own fonts.
 - What cannot be undone asks first, in an `AlertDialog` that says what is lost and what is kept.
 - Below 1100 px the sidebar is a drawer; check every screen at 860, the narrowest the window goes.
 
+## One thing at a time
+
+- A page shows one subject. When it has more, split it into tabs, as the Online page does: Overview, Visitors, Services,
+  Automatic, Saved data. A tab is only there when there is something in it; a red dot says it needs you.
+- The first tab answers "is it fine, and what must I do?" and links to the rest.
+- A row in a list is a name, how it stands and at most one button. Everything else goes behind "More" (`details`).
+- One line of explanation at most. If a screen needs a paragraph, it needs a better screen. Costs and what can be lost are
+  never hidden at the moment someone approves them.
+
 ## Words
 
 Say what happens, the way you would to a friend. Sentence case. No code words: "Online", not infrastructure;

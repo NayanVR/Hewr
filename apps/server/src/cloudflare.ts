@@ -176,31 +176,32 @@ const buckets = Effect.fnUntraced(
   Effect.catch((problem) => (/\b10042\b/.test(problem.detail) ? Effect.succeed([]) : Effect.fail(problem))),
 );
 
-export type Found = { kind: PartKind; name: string; cloudId: string };
+/** What Cloudflare keeps for an app by itself. Databases are in the Keeper. */
+type Kind = Exclude<PartKind, "database">;
+export type Found = { kind: Kind; name: string; cloudId: string };
 
 /** What really exists, by name. */
 export const list = Effect.fnUntraced(function* ({ token, account }: Connection, prefix: string) {
   const root = `/accounts/${account}`;
-  const [databases, queues, files] = yield* Effect.all(
-    [paged(token, `${root}/d1/database`), paged(token, `${root}/queues`), buckets(token, `${root}/r2/buckets`, prefix)],
+  const [queues, files] = yield* Effect.all(
+    [paged(token, `${root}/queues`), buckets(token, `${root}/r2/buckets`, prefix)],
     { concurrency: "unbounded" },
   );
   const found: Found[] = [
-    ...databases.map((d) => ({ kind: "database" as const, name: d.name, cloudId: d.uuid })),
     ...queues.map((q) => ({ kind: "queue" as const, name: q.queue_name, cloudId: q.queue_id })),
     ...files.map((b) => ({ kind: "files" as const, name: b.name, cloudId: b.name })),
   ];
   return found.filter((f) => typeof f.name === "string" && f.name.startsWith(prefix));
 });
 
-const PLACES: Record<PartKind, string> = { database: "/d1/database", queue: "/queues", files: "/r2/buckets" };
-/** Makes a place for an app and gives back how Cloudflare calls it. Databases are not made here: those are in the Keeper. */
-export const make = Effect.fnUntraced(function* (to: Connection, kind: "queue" | "files", name: string) {
+const PLACES: Record<Kind, string> = { queue: "/queues", files: "/r2/buckets" };
+/** Makes a place for an app and gives back how Cloudflare calls it. */
+export const make = Effect.fnUntraced(function* (to: Connection, kind: Kind, name: string) {
   const made = yield* inAccount(to, PLACES[kind], { method: "POST", body: kind === "queue" ? { queue_name: name } : { name }, seconds: 60 });
   return String(kind === "queue" ? made.queue_id : name);
 });
 /** Deletes it, with everything in it. */
-export const unmake = (to: Connection, kind: PartKind, id: string) => inAccount(to, `${PLACES[kind]}/${id}`, { method: "DELETE", seconds: 60 });
+export const unmake = (to: Connection, kind: Kind, id: string) => inAccount(to, `${PLACES[kind]}/${id}`, { method: "DELETE", seconds: 60 });
 
 /* ---------- the app itself: a Worker, which is a website and perhaps a server ---------- */
 
@@ -265,9 +266,6 @@ export const deleteSecret = (to: Connection, script: string, name: string) => in
 /** The moments at which Cloudflare wakes the app. */
 export const setTimers = (to: Connection, script: string, timers: string[]) =>
   inAccount(to, `/workers/scripts/${script}/schedules`, { method: "PUT", body: timers.map((cron) => ({ cron })), seconds: 30 });
-
-export const query = (to: Connection, database: string, sql: string) =>
-  Effect.map(inAccount(to, `/d1/database/${database}/query`, { method: "POST", body: { sql }, seconds: 60 }), (results) => (results?.[0]?.results ?? []) as any[]);
 
 /** Makes a queue hand its messages to the Worker, or stop doing so. */
 export const deliver = Effect.fnUntraced(function* (to: Connection, queue: string, script: string, wanted: boolean) {

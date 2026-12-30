@@ -262,13 +262,9 @@ test("an app with something online is not removed", async () => {
   const window = await connect();
   const folder = join(home, "data/parts", id);
   mkdirSync(folder, { recursive: true });
-  writeFileSync(
-    join(folder, "terraform.tfstate"),
-    JSON.stringify({ resources: [{ type: "cloudflare_d1_database", name: "orders", instances: [{ attributes: { account_id: "a" } }] }] }),
-  );
+  writeFileSync(join(folder, "site.json"), JSON.stringify({ account: "a", url: "x", sha: "b", at: 1 }));
   const refused = await run(Effect.flip(window.api["projects.forget"]({ id })));
   assert.match(refused.message, /Cloudflare/);
-  writeFileSync(join(folder, "terraform.tfstate"), JSON.stringify({ resources: [] }));
   // Offline now, but what people saved in it is still there.
   writeFileSync(join(folder, "site.json"), JSON.stringify({ account: "a", url: null, sha: null, at: 1, offline: true }));
   assert.match((await run(Effect.flip(window.api["projects.forget"]({ id })))).message, /Cloudflare/);

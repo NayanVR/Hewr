@@ -220,6 +220,21 @@ export const PartsView = Struct({
   problem: NullOr(PartsProblem),
 });
 export type PartsView = typeof PartsView.Type;
+const Counted = Array(Struct({ name: String, n: Finite }));
+/** How people use the app online, over the last 30 days. Counts only: nobody can be recognised in it. */
+export const Used = Struct({
+  /** Oldest first, today last. `people` counts someone once a day. */
+  days: Array(Struct({ day: String, people: Finite, visits: Finite })),
+  /** What they did, in the words of the app's own list. */
+  did: Counted,
+  from: Counted,
+  on: Counted,
+  /** Countries, by their two letters. */
+  places: Counted,
+  /** Newest first. */
+  wrong: Array(Struct({ what: String, said: String, n: Finite, at: Finite })),
+});
+export type Used = typeof Used.Type;
 export const PartsLogEntry = Struct({ at: Finite, text: String, detail: NullOr(String) });
 export type PartsLogEntry = typeof PartsLogEntry.Type;
 
@@ -303,6 +318,7 @@ export class Api extends RpcGroup.make(
   Rpc.make("parts.plan", { payload: { ...project, remove: Array(short(60)).check(isMaxLength(20)) }, success: PartsView, error: Refused }),
   /** Get the app ready to go online, or to be taken offline, and say what that means. Changes nothing yet. */
   Rpc.make("site.plan", { payload: { ...project, offline: Boolean }, success: PartsView, error: Refused }),
+  Rpc.make("site.used", { payload: project, success: NullOr(Used), error: Refused }),
   /** Say what it means for the app online to go back to one of its moments. */
   Rpc.make("site.back", { payload: { ...project, at: Finite }, success: PartsView, error: Refused }),
   /** Says yes to the plan on screen, whichever kind it is. */

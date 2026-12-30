@@ -12,7 +12,7 @@ export const Schedules = ({ view }: { view: PartsView }) => (
   <ul className="divide-y rounded-xl border">
     {view.schedules.map((schedule) => (
       <li key={schedule.key} className="p-3.5">
-        <ScheduleCard schedule={schedule} view={view} />
+        <ScheduleCard schedule={schedule} view={view} brief />
       </li>
     ))}
   </ul>
@@ -39,13 +39,15 @@ function howItStands({ online, last }: Schedule) {
   return last.state === "failed" ? `Last tried ${ago(last.at)}, but it didn’t work.` : `Last done ${ago(last.at)}${last.said ? `: ${last.said}` : "."}`;
 }
 
-/** The same card for each, on the Online page and in the chat: what it does, when, how it went, and a way to try it. */
-export function ScheduleCard({ schedule, view }: { schedule: Schedule; view: PartsView }) {
+export const hasFailed = ({ online, last }: Schedule) => online === "on" && (last?.state === "failed" || last?.state === "cut");
+
+/** The same card for each, on the Online page and in the chat: when, how it went, and a way to try it. `brief`: what it does is only a click away. */
+export function ScheduleCard({ schedule, view, brief = false }: { schedule: Schedule; view: PartsView; brief?: boolean }) {
   const id = useApp((s) => s.current!);
   const [trying, setTrying] = useState(false);
   const [tried, setTried] = useState<{ worked: boolean; said: string } | null>(null);
   const { key, label, about, last } = schedule;
-  const failed = schedule.online === "on" && (last?.state === "failed" || last?.state === "cut");
+  const failed = hasFailed(schedule);
   const Icon = failed ? TriangleAlert : Clock;
   const attemptNow = async () => {
     setTrying(true);
@@ -59,19 +61,19 @@ export function ScheduleCard({ schedule, view }: { schedule: Schedule; view: Par
       <div className="min-w-0 flex-1 space-y-2">
         <div>
           <h3 className="font-medium">{label}</h3>
-          {about && <p>{about}</p>}
+          {about && !brief && <p>{about}</p>}
           <p>{whenOf(schedule)}</p>
           <p className="text-muted-foreground">{howItStands(schedule)}</p>
-          {failed && last.said && <Why text={last.said} />}
+          {failed && last?.said && <Why text={last.said} />}
         </div>
-        <div className="border-t pt-2 text-muted-foreground">
-          <div className="flex flex-wrap items-center gap-x-2">
-            <p className="min-w-40 flex-1">
-              {view.services.some(({ preview }) => preview) ? "In the preview you start it yourself. It uses the preview’s own keys, so what it sends is really sent." : "In the preview you start it yourself. Nothing is really sent."}
-            </p>
-            <Button variant="ghost" size="sm" disabled={trying} onClick={attemptNow}>
-              Try it now
+        <details className="text-muted-foreground" open={brief ? undefined : true}>
+          <summary>{brief ? "More" : "Try it"}</summary>
+          {about && brief && <p className="mt-1">{about}</p>}
+          <div className="mt-1 flex flex-wrap items-center gap-x-3">
+            <Button variant="outline" size="sm" disabled={trying} onClick={attemptNow}>
+              Try it in the preview
             </Button>
+            <p>{view.services.some(({ preview }) => preview) ? "This really sends." : "Nothing is really sent."}</p>
           </div>
           <div role="status">
             {trying && <p className="working">Trying it…</p>}
@@ -83,7 +85,7 @@ export function ScheduleCard({ schedule, view }: { schedule: Schedule; view: Par
               </>
             )}
           </div>
-        </div>
+        </details>
       </div>
     </div>
   );
