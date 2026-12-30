@@ -4,4 +4,6 @@ import { contextBridge, ipcRenderer } from "electron";
 contextBridge.exposeInMainWorld("hewr", {
   platform: process.platform,
   connect: () => ipcRenderer.invoke("connect"),
+  updateReady: () => ipcRenderer.invoke("update-ready"),
+  updateRestart: () => ipcRenderer.invoke("update-restart"),
 });

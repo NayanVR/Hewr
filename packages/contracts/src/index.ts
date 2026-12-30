@@ -264,6 +264,9 @@ export type About = typeof About.Type;
 const version = { ...chat, sha: String.check(isPattern(/^[0-9a-f]{40}$/)) };
 
 export class Api extends RpcGroup.make(
+  /** Whether closing Hewr now would cut something short. */
+  Rpc.make("busy", { success: Boolean, error: Refused }),
+
   Rpc.make("setup.status", { success: SetupStatus, error: Refused }),
   Rpc.make("setup.install", { payload: { provider: Provider }, success: SetupStatus, error: Refused }),
   /** Windows asks the user for permission. */

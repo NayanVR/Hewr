@@ -286,7 +286,21 @@ HEWR_CLOUDFLARE_URL=http://127.0.0.1:4799 pnpm dev:web    # signing in, or any 2
 
 `.github/workflows/windows.yml` runs the tests on Windows, builds the installer and installs it. The installer is kept with
 each run, under `hewr-windows`. It isn't signed, so Windows warns first: More info, then Run anyway. Pushing a tag
-like `v0.0.1` also puts it on the download page (Releases), if every test passed.
+like `v0.0.1` also puts it on the download page (Releases), if every test passed. The tag has to match the version in
+`apps/desktop/package.json`.
+
+### A newer Hewr
+
+An installed Hewr on Windows looks at the latest release ten seconds after opening and every four hours (`keepUpdated` in the
+desktop's `main.ts`), gets it in the background and shows "Restart to update" in the sidebar. The button waits while
+anything is being built or changed (`busy`). Closing Hewr puts the update in too.
+
+- **A tag reaches everyone who has Hewr.** Marking its release as a pre-release on GitHub stops that for those who don't have it yet.
+  Nobody goes back to an older version: a mistake is mended by a newer one.
+- The download is compared with the checksum in `latest.yml`, which comes from the same release. Until Hewr is signed, whoever can publish
+  a release there can put a program on every user's computer.
+- 0.0.1 and 0.0.2 don't look for updates, so whoever has those installs once more by hand.
+- Not on the Mac: macOS only replaces an app that is signed.
 
 `scripts/smoke.mjs` opens the finished app and builds something in it, with the real Codex and the pretend OpenAI. It is run
 by hand, for example after `pnpm package`:
@@ -315,7 +329,7 @@ A preview nobody is looking at stops after a minute, and at most two run at once
    simple app have been there. The first link took about 10 minutes to open, while Cloudflare made its certificate
 2. An address of the user's own (a custom domain). WhatsApp and Razorpay with real accounts: so far only against stand-ins
 3. Pasting pictures into the chat
-4. Signing, notarising, auto-update, an app icon
+4. Signing, notarising, updates on the Mac, an app icon
 5. The phone companion
 6. Teams: several people on one app. Needs accounts, a shared copy of the code and chats, an owner for each chat, and who
    changed what. Two people changing the app at once already works like two chats doing so

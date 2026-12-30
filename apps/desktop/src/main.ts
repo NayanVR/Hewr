@@ -49,12 +49,38 @@ function startServer() {
   });
 }
 
-ipcMain.handle("connect", (event) => {
-  // Only our own page may have the token, never a frame inside it.
-  const frame = event.senderFrame;
-  if (!frame || frame.parent || new URL(frame.url).origin !== new URL(appUrl).origin) throw new Error("Not allowed");
-  return connection;
-});
+/** Answers our own page only, never a frame inside it. */
+const answer = (channel: string, give: () => unknown) =>
+  ipcMain.handle(channel, ({ senderFrame: frame }) => {
+    if (!frame || frame.parent || new URL(frame.url).origin !== new URL(appUrl).origin) throw new Error("Not allowed");
+    return give();
+  });
+
+answer("connect", () => connection);
+
+/* ---------- a newer Hewr ---------- */
+
+/** Settles once a newer Hewr is on this computer. Until the user restarts, it goes in by itself when they close Hewr. */
+const update = Promise.withResolvers<void>();
+answer("update-ready", () => update.promise);
+answer("update-restart", async () => (await updater()).quitAndInstall());
+
+// Loaded late: it is of no use to the first screen.
+const updater = async () => (await import("electron-updater")).default.autoUpdater;
+
+// ponytail: Windows only. macOS refuses to replace an app that isn't signed; once it is, add it here and a `zip` target to the builder.
+async function keepUpdated() {
+  if (!app.isPackaged || process.platform !== "win32") return;
+  const found = await updater();
+  found.disableWebInstaller = true;
+  // Otherwise it sends GitHub a number that is the same every time and different on each computer.
+  found.requestHeaders = { "x-user-staging-id": "none" };
+  found.once("update-downloaded", () => update.resolve());
+  // No internet, or GitHub is down: nothing the user has to know, the next look will do.
+  const look = () => void found.checkForUpdates().catch(() => {});
+  look();
+  setInterval(look, 4 * 3_600_000);
+}
 
 /* ---------- window ---------- */
 
@@ -132,7 +158,8 @@ app.on("window-all-closed", () => {
 });
 app.on("before-quit", () => {
   quitting = true;
-  server?.kill();
+  // Not kill(): on Windows that ends the server before it can end what it started, and those files must be free for an update.
+  if (server?.connected) server.disconnect();
 });
 
 startServer(); // Does not wait for the window, nor the window for it.
@@ -140,6 +167,7 @@ startServer(); // Does not wait for the window, nor the window for it.
 void app.whenReady().then(() => {
   protocol.handle("hewr", serveRenderer);
   createWindow();
+  setTimeout(keepUpdated, 10_000); // Opening comes first.
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

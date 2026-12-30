@@ -77,6 +77,7 @@ test("a request that makes no sense is refused, and the connection carries on", 
   // A failing git is our problem: no jargon reaches the user, and the window's other requests go on.
   const other = Effect.runFork(Stream.runDrain(window.api["projects.events"]({ id })));
   const failed = await run(Effect.exit(window.api["versions.undo"]({ chat, sha: "0".repeat(40) })));
+  assert.equal(await run(window.api.busy()), false); // What failed is over too.
   assert.ok(Exit.isFailure(failed) && Cause.hasDies(failed.cause));
   await sleep(100);
   assert.equal(other.pollUnsafe(), undefined);
@@ -92,8 +93,10 @@ test("a message becomes text, a saved version, and a free project", async () => 
   await run(window.api["chat.send"]({ chat, text: "an app" }));
   const again = await run(Effect.flip(window.api["chat.send"]({ chat, text: "another" })));
   assert.match(again.message, /still working/);
+  assert.equal(await run(window.api.busy()), true);
   await seen.until("the version", () => seen.kinds().includes("version"));
   await seen.until("the end", () => !seen.isRunning());
+  assert.equal(await run(window.api.busy()), false);
   assert.deepEqual(seen.kinds(), ["user", "text", "version"]);
   assert.deepEqual(seen.texts(), ["Making it now"]);
   assert.equal(readFileSync(join(path, "made.txt"), "utf8"), "an app");
