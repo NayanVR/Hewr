@@ -64,12 +64,21 @@ test("domains are only asked for when someone brings one, and stopping that keep
   await run(signIn((url) => void fetch(url)));
   assert.doesNotMatch(fake.signedIn.scope, /dns/);
   assert.equal((await run(parts.status(project))).domains, false);
-  const stopped = run(parts.signIn(project, () => void run(parts.disconnect(project)), true));
+  const stopped = run(parts.signIn(project, () => void run(parts.disconnect(project)), "domains"));
   assert.equal((await stopped).account, "My shop");
-  assert.equal((await run(parts.signIn(project, (url) => void fetch(url), true))).domains, true);
+  assert.equal((await run(parts.signIn(project, (url) => void fetch(url), "domains"))).domains, true);
   assert.match(fake.signedIn.scope, /zone\.read dns\.write/);
   age();
   assert.equal((await run(cloudflare.current))!.domains, true);
+  // A subdomain needs something else, and what was allowed before stays.
+  const both = await run(parts.signIn(project, (url) => void fetch(url), "pages"));
+  assert.deepEqual([both.domains, both.pages], [true, true]);
+  // Unticked on Cloudflare's page: connected, but it says what is missing.
+  fake.signedIn.leaveOut = "page.write";
+  const less = await run(parts.signIn(project, (url) => void fetch(url), "pages"));
+  fake.signedIn.leaveOut = "";
+  assert.deepEqual([less.account, less.domains, less.pages], ["My shop", true, false]);
+  assert.match(less.problem!.text, /without the permission/);
   await run(parts.disconnect(project));
 });
 

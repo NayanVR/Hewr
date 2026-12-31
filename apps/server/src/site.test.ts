@@ -517,23 +517,23 @@ test("a domain bought elsewhere: email comes along, nothing changes until the us
     [`hostingermail-a._domainkey.${main} CNAME`]: ["hostingermail-a.dkim.mail.hostinger.com."],
   });
   // Allowed only by someone who brings a domain.
-  assert.match((await run(parts.planAddress(a.project, main))).problem!.text, /permission/);
+  assert.match((await run(parts.planAddress(a.project, main, true))).problem!.text, /permission/);
   const file = join(data, "cloudflare.json");
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), domains: true }));
-  assert.match((await run(parts.planAddress(a.project, "not a domain"))).problem!.text, /doesn’t look like/);
-  assert.match((await run(parts.planAddress(a.project, "nobody-has-this.com"))).problem!.text, /can’t find/);
+  assert.match((await run(parts.planAddress(a.project, "not a domain", true))).problem!.text, /doesn’t look like/);
+  assert.match((await run(parts.planAddress(a.project, "nobody-has-this.com", true))).problem!.text, /can’t find/);
 
-  const { plan } = await run(parts.planAddress(a.project, `https://www.${main}/shop`));
+  const { plan } = await run(parts.planAddress(a.project, `https://www.${main}/shop`, true));
   assert.deepEqual(plan!.changes.map(({ id, danger }) => [id, danger]), [["address", false], ["settings", false], ["replace", true]]);
   assert.match(plan!.changes[1]!.effect, /email at Hostinger.*two lines at Hostinger/);
   // Bought at one, hosted at another: the register knows.
   fake.sold[main] = "GoDaddy.com, LLC";
-  assert.match((await run(parts.planAddress(a.project, main))).plan!.changes[1]!.effect, /email at Hostinger.*two lines at GoDaddy/);
+  assert.match((await run(parts.planAddress(a.project, main, true))).plan!.changes[1]!.effect, /email at Hostinger.*two lines at GoDaddy/);
   fake.sold[main] = "NameCheap, Inc.";
-  assert.match((await run(parts.planAddress(a.project, main))).plan!.changes[1]!.effect, /two lines at NameCheap,/);
+  assert.match((await run(parts.planAddress(a.project, main, true))).plan!.changes[1]!.effect, /two lines at NameCheap,/);
   assert.equal(fake.zones.size, 0); // Only looked.
 
-  const agreed = await run(parts.planAddress(a.project, main));
+  const agreed = await run(parts.planAddress(a.project, main, true));
   const waiting = await run(parts.apply(a.project, agreed.plan!.id));
   assert.equal(waiting.problem, null);
   const zone = [...fake.zones.values()][0]!;
@@ -558,7 +558,7 @@ test("a domain bought elsewhere: email comes along, nothing changes until the us
   // Another app can't take it.
   const b = await app({});
   await b.publish();
-  assert.match((await run(parts.planAddress(b.project, main))).problem!.text, /already uses/);
+  assert.match((await run(parts.planAddress(b.project, main, true))).problem!.text, /already uses/);
 
   // Offline and back, it has its address again.
   await a.publish(true);
@@ -585,13 +585,13 @@ test("a domain whose settings can't all be read is left alone, and a refused add
   const { fetch: real } = globalThis;
   globalThis.fetch = (async (input: string, init?: RequestInit) =>
     String(input).includes("/dns-query") && String(input).includes("type=MX") ? Response.json({ Status: 2 }) : real(input, init)) as typeof fetch;
-  const failed = await run(parts.planAddress(a.project, "app.mine.example")).finally(() => (globalThis.fetch = real));
+  const failed = await run(parts.planAddress(a.project, "app.mine.example", true)).finally(() => (globalThis.fetch = real));
   assert.match(failed.problem!.text, /changed nothing/);
 
   // Already looked after by this account: nothing to do elsewhere.
   const record = { id: "old", type: "A", name: "app.mine.example", content: "192.0.2.9", proxied: true };
   fake.zones.set("z", { id: "z", name: "mine.example", status: "active", name_servers: [], original_registrar: "GoDaddy.com, LLC", records: [record] });
-  const { plan } = await run(parts.planAddress(a.project, "app.mine.example"));
+  const { plan } = await run(parts.planAddress(a.project, "app.mine.example", true));
   assert.deepEqual(plan!.changes.map(({ id }) => id), ["address", "replace"]);
   globalThis.fetch = (async (input: string, init?: RequestInit) =>
     init?.method === "PUT" && String(input).endsWith("/workers/domains") ? Response.json({ success: false, errors: [{ code: 1, message: "no" }] }, { status: 500 }) : real(input, init)) as typeof fetch;
@@ -600,6 +600,71 @@ test("a domain whose settings can't all be read is left alone, and a refused add
   assert.deepEqual(fake.zones.get("z")!.records.map(({ content, proxied }) => [content, proxied]), [["192.0.2.9", true]]);
   // Trying again is enough.
   assert.equal((await run(parts.checkAddress(a.project))).site!.url, "https://app.mine.example");
+});
+
+test("only a subdomain: one line to add, the domain stays where it is, and nothing is left behind", async () => {
+  const a = await app({});
+  await a.publish();
+  const name = "app.stays.example";
+  Object.assign(fake.dns, { "stays.example NS": ["ns1.dns-parking.com."], "stays.example MX": ["10 mx1.hostinger.com."], "mail.stays.example MX": ["10 mx1.hostinger.com."] });
+  const file = join(data, "cloudflare.json");
+  const allow = (extra: object) => writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), ...extra }));
+  allow({ domains: false, pages: false });
+  const plan = (typed: string) => run(parts.planAddress(a.project, typed, false));
+  assert.match((await plan(name)).problem!.text, /permission/);
+  allow({ pages: true });
+  assert.match((await plan("stays.example")).problem!.text, /like app\.stays\.example/);
+  assert.match((await plan("mail.stays.example")).problem!.text, /something else/);
+  fake.dns[`${name} A`] = ["192.0.2.5"];
+  assert.deepEqual((await plan(name)).plan!.changes.map(({ id, danger }) => [id, danger]), [["address", false], ["replace", true]]);
+  assert.equal(fake.pages.size, 0); // Only looked.
+
+  const zones = fake.zones.size;
+  const waiting = await run(parts.apply(a.project, (await plan(name)).plan!.id));
+  assert.equal(waiting.problem, null);
+  const { target } = waiting.address!.line!;
+  assert.deepEqual([waiting.address!.state, waiting.address!.line!.name, waiting.address!.seller!.name], ["waiting", "app", "Hostinger"]);
+  assert.match(waiting.site!.url!, /workers\.dev$/);
+  assert.equal((await run(parts.checkAddress(a.project))).address!.arrived, false);
+
+  // Another app can't have it.
+  const b = await app({});
+  await b.publish();
+  const other = await run(parts.planAddress(b.project, name, false));
+  assert.match((await run(parts.apply(b.project, other.plan!.id))).problem!.text, /already uses/);
+
+  delete fake.dns[`${name} A`];
+  fake.dns[`${name} CNAME`] = [`${target}.`];
+  const there = await run(parts.checkAddress(a.project));
+  assert.deepEqual([there.problem, there.address!.state, there.site!.url], [null, "online", `https://${name}`]);
+  assert.equal(fake.zones.size, zones);
+
+  // Offline it says so, and it comes back by itself.
+  await a.publish(true);
+  assert.equal((await fetch(`${fake.url}/live/${name}/`)).status, 503);
+  assert.equal((await run(parts.status(a.project))).address!.state, "resting");
+  assert.equal((await a.publish()).site!.url, `https://${name}`);
+
+  // Removed outside Hewr is noticed.
+  const [, kept] = [...fake.pages].find(([, one]) => one.domains.includes(name))!;
+  kept.domains = kept.domains.filter((one) => one !== name);
+  assert.equal((await run(parts.status(a.project))).address!.state, "lost");
+  kept.domains.push(name);
+  const left = await run(parts.leaveAddress(a.project));
+  assert.deepEqual([left.problem, left.address], [null, null]);
+  assert.match(parts.history(a.project)[0]!.detail!, /192\.0\.2\.5/); // The way back to what was there.
+  assert.ok(![...fake.pages.values()].includes(kept));
+});
+
+test("a subdomain of a domain that is in the account already needs nothing from the user", async () => {
+  const a = await app({});
+  await a.publish();
+  const file = join(data, "cloudflare.json");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), domains: true, pages: true }));
+  fake.zones.set("here", { id: "here", name: "here.example", status: "active", name_servers: [], original_registrar: null, records: [] });
+  const { plan } = await run(parts.planAddress(a.project, "app.here.example", false));
+  const there = await run(parts.apply(a.project, plan!.id));
+  assert.deepEqual([there.problem, there.address!.line, there.site!.url], [null, undefined, "https://app.here.example"]);
 });
 
 test("an app that doesn't build leaves what is online alone, and cut-off publishing is noticed", async () => {

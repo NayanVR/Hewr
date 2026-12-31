@@ -31,6 +31,8 @@ export async function fakeCloudflare(port = 0) {
     kept,
     /** Domains in the account, what each says about itself, and which app answers where. */
     zones: new Map<string, { id: string; name: string; status: string; name_servers: string[]; original_registrar: string | null; records: any[] }>(),
+    /** What passes visits on from a subdomain whose domain is somewhere else. */
+    pages: new Map<string, { name: string; subdomain: string; domains: string[]; deployment_configs: any; answer: ((request: Request, env: object) => Promise<Response>) | null }>(),
     domains: [] as { id: string; hostname: string; service: string; zone_id: string }[],
     /** What the internet says about a name, by "name TYPE". */
     dns: {} as Record<string, string[]>,
@@ -42,7 +44,7 @@ export async function fakeCloudflare(port = 0) {
     account: ACCOUNT,
     requests: [] as string[],
     /** What signing in gave last. Older ones no longer work, like at the real one. */
-    signedIn: { access: "", refresh: "", challenge: "", scope: "" },
+    signedIn: { access: "", refresh: "", challenge: "", scope: "", /** Unticked by the user on the page. */ leaveOut: "" },
     /** Called after something is made but before the answer is sent: where a crash hurts most. */
     onCreated: null as (() => Promise<void> | void) | null,
     /** Answer every request with this error instead. */
@@ -118,7 +120,7 @@ export async function fakeCloudflare(port = 0) {
           : sent.get("code") === "a-code" && createHash("sha256").update(sent.get("code_verifier") ?? "").digest("base64url") === fake.signedIn.challenge;
       if (!allowed) return answer(400, { error: "invalid_grant", error_description: "The grant is invalid, expired or revoked." });
       Object.assign(fake.signedIn, { access: `signed.in-${randomUUID()}.${randomUUID()}`, refresh: `again.${randomUUID()}` });
-      return answer(200, { access_token: fake.signedIn.access, refresh_token: fake.signedIn.refresh, expires_in: 3600, token_type: "bearer" });
+      return answer(200, { access_token: fake.signedIn.access, refresh_token: fake.signedIn.refresh, expires_in: 3600, scope: fake.signedIn.scope.split(" ").filter((one) => one !== fake.signedIn.leaveOut).join(" "), token_type: "bearer" });
     }
     if (url.pathname === "/oauth2/revoke") {
       Object.assign(fake.signedIn, { access: "", refresh: "" });
@@ -126,7 +128,15 @@ export async function fakeCloudflare(port = 0) {
     }
     const live = /^\/live\/([^/]+)(\/.*)?$/.exec(url.pathname + url.search);
     if (live) {
-      const script = scripts.get(live[1]!) ?? scripts.get(fake.domains.find(({ hostname }) => hostname === live[1])?.service ?? "");
+      const pages = [...fake.pages.values()].find(({ domains }) => domains.includes(live[1]!));
+      const { service } = pages?.deployment_configs.production.services.APP ?? {};
+      if (pages) {
+        if (!pages.answer) return void response.writeHead(404).end();
+        const APP = { fetch: async () => (scripts.has(service) ? new Response("on") : Promise.reject(new Error("no such Worker"))) };
+        const given = await pages.answer(new Request(`https://${live[1]}${live[2] ?? "/"}`), { APP });
+        if (!given.ok) return void response.writeHead(given.status).end(await given.text());
+      }
+      const script = scripts.get(service) ?? scripts.get(live[1]!) ?? scripts.get(fake.domains.find(({ hostname }) => hostname === live[1])?.service ?? "");
       const path = live[2] ?? "/";
       if (!script?.public || fake.blinks-- > 0) return void response.writeHead(404).end("<h1>There is nothing here yet</h1>");
       if (fake.ill && script.code?.includes(fake.ill)) return void response.writeHead(500).end("error code: 1101");
@@ -194,6 +204,41 @@ export async function fakeCloudflare(port = 0) {
       fake.domains = fake.domains.filter(({ id }) => id !== path.split("/")[3]);
       return ok(null);
     }
+    const pages = /^\/pages\/projects(?:\/([^/]+)(?:\/(domains|deployments)(?:\/([^/]+))?)?)?$/.exec(path);
+    if (pages) {
+      const [, name, what, host] = pages;
+      if (!name) {
+        const sent = JSON.parse(raw);
+        if (fake.pages.has(sent.name)) return fail(409, 8000002, "A project with this name already exists.");
+        fake.pages.set(sent.name, { ...sent, subdomain: `${sent.name}.pages.dev`, domains: [`${sent.name}.pages.dev`], answer: null });
+        return ok(fake.pages.get(sent.name));
+      }
+      const project = fake.pages.get(name);
+      if (!project) return fail(404, 8000007, "Project not found.");
+      if (what === "deployments") {
+        const bundle = Buffer.from(await ((await form()).get("_worker.bundle") as File).arrayBuffer());
+        const boundary = bundle.subarray(2, bundle.indexOf("\r\n")).toString();
+        const code = await new Response(bundle, { headers: { "content-type": `multipart/form-data; boundary=${boundary}` } }).formData();
+        const { main_module } = JSON.parse(code.get("metadata") as string);
+        project.answer = (await loadWorker({ [main_module]: await (code.get(main_module) as File).text() }, main_module, {})).default.fetch;
+        return ok({ latest_stage: { name: "deploy", status: "success" } });
+      }
+      if (what === "domains") {
+        if (request.method === "POST") {
+          const { name: wanted } = JSON.parse(raw);
+          if ([...fake.pages.values()].some(({ domains }) => domains.includes(wanted))) return fail(409, 8000018, "You have already added this custom domain.");
+          project.domains.push(wanted);
+        }
+        if (request.method === "DELETE") project.domains = project.domains.filter((one) => one !== host);
+        return ok({ name: host, status: fake.dns[`${host} CNAME`]?.includes(`${project.subdomain}.`) ? "active" : "pending" });
+      }
+      if (request.method === "PATCH") Object.assign(project, JSON.parse(raw));
+      if (request.method === "DELETE") {
+        if (project.domains.length > 1) return fail(400, 8000028, "Remove its custom domains first.");
+        fake.pages.delete(name);
+      }
+      return ok(project);
+    }
     if (path === "/workers/scripts") return ok([...scripts.values()].map(({ id, tags, modified_on }) => ({ id, tags, modified_on })));
     if (path === "/workers/subdomain") {
       if (request.method === "PUT") fake.subdomain = JSON.parse(raw).subdomain;
@@ -246,7 +291,11 @@ export async function fakeCloudflare(port = 0) {
       }
       if (!scripts.has(id)) return fail(404, 10007, "This Worker does not exist on your account.");
       if (rest === "/subdomain") scripts.get(id)!.public = JSON.parse(raw).enabled;
-      else if (request.method === "DELETE") scripts.delete(id);
+      else if (request.method === "DELETE") {
+        const bound = [...fake.pages.values()].some(({ deployment_configs }) => deployment_configs.production.services.APP.service === id);
+        if (bound && url.searchParams.get("force") !== "true") return fail(400, 10064, "This Worker is still referenced by service bindings.");
+        scripts.delete(id);
+      }
       return ok(null);
     }
     const queue = /^\/queues\/([^/]+)\/consumers(?:\/(.+))?$/.exec(path);

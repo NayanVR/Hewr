@@ -237,7 +237,23 @@ Tokens run out, so everything takes its connection from `cloudflare.current`, wh
 
 ### A domain of the user's own
 
-`domain.ts`. Cloudflare only puts an app at a domain its account looks after, which on the free plan means that the domain's nameservers are Cloudflare's.
+`domain.ts`. The user chooses: only a subdomain (`app.yourshop.com`), or the whole domain.
+
+**Only a subdomain.** The domain stays where it is, and the user adds one line (a CNAME) there. Workers can't answer at a domain the account doesn't look after,
+but Pages can, at a subdomain. So Hewr makes one Pages project for the app, `hewr-<id>`, that passes every visit on to its Worker inside the account (`FORWARD` in `cloudflare.ts`).
+
+```
+subdomain  →  see what is there now  →  the user reads what changes  →  make the project, tell it the address
+→  they add the line  →  Cloudflare sees that  →  the app answers there
+```
+
+- The steps go by the domain's nameservers, not by who sold it: that is where the line has to be. If the account looks after the domain already, and Hewr may, it needs no line.
+- Pictures and other files opened there pass through the project, so they count towards the 100,000 requests a day of a free account. At `workers.dev` they don't.
+- Offline, the project stays and says that the app can't be reached. "Stop using it" removes it, and tells the user to remove the line: one that leads nowhere could be taken by someone else.
+- Its permission (`page.write`) is asked for only then, and has to be ticked for Hewr's sign-in at Cloudflare, as optional.
+- Not tried on a real account yet: the upload, the forwarding of files and visitor counts, and the name of the permission.
+
+**The whole domain.** Cloudflare only puts an app at a domain its account looks after, which on the free plan means that the domain's nameservers are Cloudflare's.
 It can be bought anywhere; `SELLERS` has the steps for Hostinger and GoDaddy. Who sold it comes from the public register (RDAP; IANA's list says which one). Where that
 doesn't say, as for .io, Cloudflare may know, and otherwise the nameservers are a guess.
 
@@ -346,7 +362,7 @@ A preview nobody is looking at stops after a minute, and at most two run at once
 ## Not built yet
 
 1. Connecting with a key instead of signing in, on a real Cloudflare account
-2. A domain of the user's own, WhatsApp and Razorpay with real accounts: so far only against stand-ins
+2. A domain of the user's own (whole, and only a subdomain), WhatsApp and Razorpay with real accounts: so far only against stand-ins
 3. Pasting pictures into the chat
 4. Signing, notarising, updates on the Mac, an app icon
 5. The phone companion
