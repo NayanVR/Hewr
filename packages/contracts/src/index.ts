@@ -215,8 +215,10 @@ export const Address = Struct({
    * app is online again. lost: it was removed outside Hewr.
    */
   state: Literals(["waiting", "finishing", "online", "resting", "lost"]),
-  /** What to enter where it was bought. */
+  /** What to enter where it was bought, when the whole domain moves. */
   servers: Array(String),
+  /** Only a subdomain, with the domain staying where it is: the one line to add there. */
+  line: optional(Struct({ name: String, target: String })),
   /** Where that is. The name is empty when it isn't a shop Hewr knows. */
   seller: NullOr(Struct({ name: String, steps: Array(String), link: optional(String) })),
   /** DNSSEC is on, and has to be turned off there first. */
@@ -231,8 +233,9 @@ export const Address = Struct({
 export type Address = typeof Address.Type;
 export const PartsView = Struct({
   account: NullOr(String),
-  /** Whether Hewr was allowed to look after domains there. */
+  /** Whether Hewr was allowed to look after domains there, and to make the piece that a subdomain leads to. */
   domains: Boolean,
+  pages: Boolean,
   address: NullOr(Address),
   parts: Array(Part),
   services: Array(Service),
@@ -351,8 +354,8 @@ export class Api extends RpcGroup.make(
   Rpc.make("site.used", { payload: project, success: NullOr(Used), error: Refused }),
   /** Say what it means for the app online to go back to one of its moments. */
   Rpc.make("site.back", { payload: { ...project, at: Finite }, success: PartsView, error: Refused }),
-  /** Say what giving the app a domain of the user's own means. */
-  Rpc.make("address.plan", { payload: { ...project, name: text(300) }, success: PartsView, error: Refused }),
+  /** Say what giving the app a domain of the user's own means. `whole`: the domain moves to their Cloudflare account. If not, only a subdomain leads to the app. */
+  Rpc.make("address.plan", { payload: { ...project, name: text(300), whole: Boolean }, success: PartsView, error: Refused }),
   /** See whether it has arrived, and finish when it has. */
   Rpc.make("address.check", { payload: project, success: PartsView, error: Refused }),
   Rpc.make("address.leave", { payload: project, success: PartsView, error: Refused }),
@@ -361,7 +364,7 @@ export class Api extends RpcGroup.make(
   Rpc.make("parts.history", { payload: project, success: Array(PartsLogEntry), error: Refused }),
   Rpc.make("parts.connect", { payload: { ...project, token: Trim.check(isMaxLength(500)) }, success: PartsView, error: Refused }),
   /** Connect on Cloudflare's own page, which opens in the browser. Answers when that is done, or was stopped by `parts.disconnect`. */
-  Rpc.make("parts.signIn", { payload: { ...project, domains: optional(Boolean) }, success: PartsView, error: Refused }),
+  Rpc.make("parts.signIn", { payload: { ...project, also: optional(Literals(["domains", "pages"])) }, success: PartsView, error: Refused }),
   Rpc.make("parts.disconnect", { payload: project, success: PartsView, error: Refused }),
 
   Rpc.make("services.connect", { payload: { ...project, ...service, values: Record(short(60), short(5_000)) }, success: PartsView, error: Refused }),
