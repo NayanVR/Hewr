@@ -11,6 +11,7 @@ import { fakeCloudflare } from "./cloudflare.fake.ts";
 const home = realpathSync.native(mkdtempSync(join(tmpdir(), "hewr-signin-"))); // Windows gives a shortened name.
 const fake = await fakeCloudflare();
 process.env.HEWR_DATA_DIR = home;
+process.env.HEWR_PROJECTS_DIR = process.env.HEWR_DATA_DIR;
 process.env.HEWR_CLOUDFLARE_URL = fake.url;
 const parts = await import("./parts.ts");
 const cloudflare = await import("./cloudflare.ts");

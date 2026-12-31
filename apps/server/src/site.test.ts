@@ -10,6 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Effect, Stream } from "effect";
 import { fakeCloudflare } from "./cloudflare.fake.ts";
+import { findings } from "../runtime/queries.mjs";
 import { cleanUp, freePort } from "./fake.ts";
 
 // A real app made from the starter, built by the real Vite, with its server on Cloudflare's real runtime. Only the account
@@ -42,6 +43,8 @@ process.env.HEWR_RAZORPAY_URL = `${process.env.HEWR_META_URL}/razorpay`;
 const parts = await import("./parts.ts");
 const site = await import("./site.ts");
 const git = await import("./git.ts");
+const copies = await import("./copies.ts");
+const { strangersIn } = await import("./advice.ts");
 const cloudflare = await import("./cloudflare.ts");
 const keeper = await import("./keeper.ts");
 const { isRisky, rehearse } = await import("./rehearse.ts");
@@ -625,6 +628,93 @@ test("an app that doesn't build leaves what is online alone, and cut-off publish
   assert.equal(await run(parts.mayBeOnline(a.project)), true);
   assert.equal((await run(parts.status(a.project))).site?.state, "behind");
   assert.equal((await a.publish()).site?.state, "current");
+});
+
+test("the server a new app is told to make: it works as written, and a stranger who is let in is noticed", async () => {
+  const told = readFileSync(new URL("../templates/starter/CLAUDE.md", import.meta.url), "utf8");
+  const block = (kind: string) => new RegExp(`\\n\`\`\`${kind}\\n([\\s\\S]*?)\`\`\``).exec(told)![1]!;
+  const code = block("ts");
+  const tables = `${block("sql")}CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, paise INTEGER); CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT); INSERT INTO orders (customer) VALUES ('Asha');`;
+  const more = `.get("/broken", () => { throw new Error("it broke"); }).get("/menu"`;
+  const a = await app({ "hewr.json": JSON.stringify({ needs: { shop: { type: "database" } } }), "server/migrations/shop/0001_start.sql": tables, "server/index.ts": code.replace('.get("/menu"', more) });
+  await run(copies.install(a.project.path));
+  assert.equal(await run(copies.check(a.project.path)), null);
+  assert.deepEqual(findings(a.project.path), []);
+  assert.deepEqual(await run(strangersIn(a.project.path)), []);
+
+  await a.publish();
+  const ask = async (path: string, body?: object, token?: string) => {
+    const answer = await fetch(`${fake.url}/live/${a.script()!.id}/api${path}`, { method: body ? "POST" : "GET", headers: token ? { authorization: `Bearer ${token}` } : {}, ...(body && { body: JSON.stringify(body) }) });
+    return [answer.status, await answer.json().catch(() => null)] as [number, any];
+  };
+  const owner = { name: "Priya", password: "correct horse" };
+  assert.deepEqual(await ask("/open/menu"), [200, []]);
+  assert.deepEqual(await ask("/open/setup"), [200, { needed: true }]);
+  assert.equal((await ask("/open/sign-in", owner))[0], 401);
+  assert.equal((await ask("/open/setup", { ...owner, password: "short" }))[0], 400);
+  // Two at once: there is one owner.
+  const both = await Promise.all([ask("/open/setup", owner), ask("/open/setup", { ...owner, name: "Someone else" })]);
+  assert.deepEqual(both.map(([status]) => status).sort(), [200, 409]);
+  const { person } = both.find(([status]) => status === 200)![1];
+  assert.deepEqual(await ask("/open/setup"), [200, { needed: false }]);
+  assert.equal((await ask("/open/sign-in", { name: person.name, password: "wrong horse" }))[0], 401);
+  const [, { token }] = await ask("/open/sign-in", { ...owner, name: person.name.toUpperCase() });
+  assert.deepEqual(await ask("/orders", undefined, token), [200, [{ id: 1, customer: "Asha" }]]);
+  assert.equal((await ask("/orders"))[0], 401);
+  assert.equal((await ask("/orders", undefined, "0".repeat(64)))[0], 401);
+  assert.deepEqual(await ask("/open/sign-out", {}, token), [200, { ok: true }]);
+  assert.equal((await ask("/orders", undefined, token))[0], 401);
+  assert.equal((await ask("/open/broken"))[0], 500);
+
+  // Signed in is not enough where it is only for the owner.
+  await a.change("Staff", { "server/index.ts": code.replace('only("owner")', 'only("boss")') });
+  await a.publish();
+  const [, again] = await ask("/open/sign-in", { ...owner, name: person.name });
+  assert.equal((await ask("/orders", undefined, again.token))[0], 403);
+
+  // Every way we could think of to forget the check.
+  const last = 'route("/api", closed)';
+  const wrong: [string, string, RegExp][] = [
+    ["  .use(only(\"owner\"))", "", /^GET \/api\/orders answers 200 to someone who isn't signed in/],
+    [last, `get("/api/customers/:id", (c) => c.json([])).${last}`, /^GET \/api\/customers\/:id answers 200/],
+    [last, `all("/api/files/*", (c) => c.text("hi")).${last}`, /^ALL \/api\/files\/\* answers 200/],
+    [last, `all("*", (c) => c.text("hi")).${last}`, /^ALL \/(api\/)?\* answers 200/],
+    ['only("owner")', '(c, next) => c.req.header("authorization") ? next() : c.json({}, 401)', /someone with a made-up sign-in/],
+    [last, `post("/api/orders", async (c) => c.json((await c.req.json()).items.length)).${last}`, /^POST \/api\/orders answers 500/],
+    ["const { routes", 'if (Date) throw new Error("no start");\nconst { routes', /^Can't work: the server doesn't start[\s\S]*no start/],
+    ["export default new Hono", "const app = new Hono", /^server\/index\.ts doesn't give Hono's app/],
+  ];
+  await Promise.all(wrong.map(async ([from, to, expected]) => {
+    assert.ok(code.includes(from), from);
+    const path = join(home, randomUUID());
+    cpSync(a.project.path, path, { recursive: true, filter: (file) => !/node_modules|\.git$/.test(file) });
+    symlinkSync(join(a.project.path, "node_modules"), join(path, "node_modules"), "junction");
+    writeFileSync(join(path, "server/index.ts"), code.replace(from, to) + (to.startsWith("const app") ? "export default { fetch: app.fetch };" : ""));
+    assert.match((await run(strangersIn(path)))[0] ?? "", expected, to);
+  }));
+});
+
+test("browsers may keep the files, and a page that was open during an update still finds its own", async () => {
+  const screen = (text: string) => ({ "src/App.tsx": `export default () => <p>${text}</p>;`, "public/assets/logo.svg": "<svg/>" });
+  const a = await app(screen("One"));
+  const files = () => Object.keys(a.script()!.files).filter((file) => file.startsWith("/_hewr/"));
+  await a.publish();
+  const first = files();
+  assert.ok(first.length);
+  assert.ok("/assets/logo.svg" in a.script()!.files); // The app's own, whose name stays the same, is not kept.
+  assert.match(a.script()!.metadata.assets.config._headers, /^\/_hewr\/\*\n {2}Cache-Control: .*immutable\n$/);
+  await a.change("Two", screen("Two"));
+  await a.publish();
+  const second = files();
+  assert.ok(first.every((file) => second.includes(file)) && second.length > first.length);
+  // A month after it was replaced it is gone, however long it had been online.
+  const noted = join(home, "data/parts", a.project.id, "live/kept.json");
+  const kept = JSON.parse(readFileSync(noted, "utf8"));
+  assert.ok(Object.values(kept).every((at) => Date.now() - (at as number) < 60_000));
+  writeFileSync(noted, JSON.stringify(Object.fromEntries(Object.keys(kept).map((file) => [file, Date.now() - 31 * 86_400_000]))));
+  await a.change("Three", screen("Three"));
+  await a.publish();
+  assert.ok(!files().includes(first.find((file) => file.endsWith(".js"))!));
 });
 
 test("an update that changes what is saved needs a yes, can be undone, and one that doesn't work puts the old one back", async () => {

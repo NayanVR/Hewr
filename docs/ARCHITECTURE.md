@@ -122,6 +122,17 @@ There is nothing in there about databases, queues or timers: the Keeper brings t
 
 The second is built early although few will use it. It is the proof that nobody is locked in, and a test that runs on every change keeps it true.
 
+**On functions that remember nothing** (Vercel, Lambda) there are no Durable Objects, so the Keeper's work is split. Agreed 2026-12-30:
+
+```
+app ──────────────> hosted SQLite (libSQL)      data: one hop, as in any app
+ └──> small Keeper ──> WhatsApp, …              only when a protected key is needed
+```
+
+The app is the same build everywhere. The Keeper there keeps its counts in a database only it can open, which checks and counts in one step, so the
+limit holds however many copies run. What is lost: no code of ours stands in front of the data, so its safety rests on the rehearsal and the
+database's own restore. On Cloudflare data and Keeper stay together. **Nothing may be added to `hewr.json` or `env` that only one home can do.**
+
 **A move**: start the new Keeper → copy while the app stays open → pause saving → copy what changed → compare both → switch the address
 → keep the old one, closed, for 30 days. If the comparison fails, nothing has happened.
 
@@ -220,6 +231,19 @@ Then the Keeper alone on a real Cloudflare account, with 5,000 rows, asked from 
 | App taken offline | Data still there |
 | Timer | 1 ms late (Cloudflare's own timers were 17 s late in our earlier test) |
 | New links | "Not found" now and then in the first half minute. Hewr has to wait until a link is steady before it says "online" |
+
+Then one app on both kinds of home, on one computer, with a real libSQL server and three copies of each function (2026-12-30):
+
+| Tried | Result |
+|---|---|
+| The same build, 20 visits: saving, errors, sign-in, all-or-nothing | Every answer the same |
+| 40 orders at once, limit of 5 messages | 40 saved and 5 sent, on both |
+| The key sent elsewhere; the app opening the Keeper's database | Both refused |
+| 20,042 orders moved to Cloudflare's runtime and back | Every value the same |
+
+Not tried: really on Vercel and Turso, so not the time it takes over a distance; and photos, queues, schedules, usage counts and going back in time
+there. Vercel's free plan starts a timer [at most once a day](https://vercel.com/docs/cron-jobs/usage-and-pricing), and Turso's goes back
+[one day](https://turso.tech/pricing), where Cloudflare gives 30.
 
 **Not yet known**, in order of what could change the plan:
 

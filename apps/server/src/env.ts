@@ -5,6 +5,9 @@ import { fileURLToPath } from "node:url";
 
 const win = process.platform === "win32";
 
+// A test that loads this before it has set its own folders would work on the person's real apps, and with their real AI. It has happened.
+if (process.env.NODE_TEST_CONTEXT && !(process.env.HEWR_DATA_DIR && process.env.HEWR_PROJECTS_DIR)) throw new Error("A test must set HEWR_DATA_DIR and HEWR_PROJECTS_DIR first.");
+
 /** Hewr's own state. */
 export const dataDir = process.env.HEWR_DATA_DIR ?? join(homedir(), ".hewr");
 /** The user's apps. Not in Documents: that is often synced by iCloud or OneDrive, which chokes on node_modules. */

@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { extname, join, relative, sep } from "node:path";
 import type { PartChange, Schedule, SiteView } from "@hewr/contracts";
 import { Effect } from "effect";
-import { bindingOf, compareSteps, readSteps, RUNTIME, type Step, TIMER } from "../runtime/server.mjs";
+import { bindingOf, compareSteps, KEPT, readSteps, RUNTIME, type Step, TIMER } from "../runtime/server.mjs";
 import { standIn } from "../runtime/standin.mjs";
 import * as cloudflare from "./cloudflare.ts";
 import { appLock } from "./copies.ts";
@@ -263,7 +263,7 @@ const put = Effect.fnUntraced(function* ({ connection, app, tag, script, cloud, 
     {
       compatibility_date: RUNTIME.date,
       compatibility_flags: RUNTIME.flags,
-      assets: { jwt, config: { not_found_handling: "single-page-application", run_worker_first: ["/api/*"] } },
+      assets: { jwt, config: { not_found_handling: "single-page-application", run_worker_first: ["/api/*"], _headers: `/${KEPT}/*\n  Cache-Control: public, max-age=31536000, immutable\n` } },
       bindings: [
         { type: "json", name: "HEWR", json: { version: ready.sha, actions: ready.actions, zone: Intl.DateTimeFormat().resolvedOptions().timeZone, databases: Object.fromEntries(ready.uses.filter((id) => kindOf(id) === "database").map((id) => [bindingOf(keyOf(id)), keyOf(id)])) } },
         // Which app it is goes along here, where the app's own code can't change it.
@@ -308,6 +308,26 @@ const keepLive = (project: Target, ready: Ready) => {
     rmSync(output(project), { recursive: true, force: true }); // Windows, when something is reading it. Then there is nothing to go back to.
   }
 };
+/**
+ * What pages that are open now may still ask for goes along for a month after it was replaced (`kept.json`). Otherwise they would get the main page
+ * in its place, and browsers would keep that. Done once for each build.
+ */
+const keepOld = (project: Target) => {
+  const [from, to] = [live(project), output(project)].map((root) => join(root, "site", KEPT)) as [string, string];
+  const noted = join(output(project), "kept.json");
+  if (!existsSync(from) || existsSync(noted)) return;
+  const before = join(live(project), "kept.json");
+  const since: { [file: string]: number } = existsSync(before) ? JSON.parse(readFileSync(before, "utf8")) : {};
+  const kept: typeof since = {};
+  mkdirSync(to, { recursive: true });
+  for (const file of readdirSync(from)) {
+    const at = since[file] ?? Date.now();
+    if (existsSync(join(to, file)) || at < Date.now() - 30 * 86_400_000) continue;
+    copyFileSync(join(from, file), join(to, file));
+    kept[file] = at;
+  }
+  writeFileSync(noted, JSON.stringify(kept));
+};
 const readLive = (project: Target, sha: string | null): Ready | null => {
   try {
     const ready = JSON.parse(readFileSync(join(live(project), "ready.json"), "utf8")) as Ready;
@@ -345,6 +365,7 @@ export const release = Effect.fnUntraced(function* (project: Target, connection:
   yield* keeper.ensure(connection);
   const { services } = yield* keeper.talk<keeper.Overview>(connection, app, null, "overview");
   const here: Put = { connection, app, tag, script, cloud, services };
+  keepOld(project);
   const jwt = yield* cloudflare.sendFiles(connection, script, yield* filesIn(join(output(project), "site")));
   // People kept saving since it was tried and read.
   for (const step of ready.steps) if (before.has(step.id) && isCareful(step.pending)) yield* tryOut(project, connection, step);

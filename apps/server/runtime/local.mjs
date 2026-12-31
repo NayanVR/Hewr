@@ -35,7 +35,7 @@ async function prepare(keeper, key, steps) {
 }
 
 /** `runtime` gives the folder the runtime is installed in; asked only once an app has a server. `show` is told what would have been sent. */
-export function localServer({ vite, root, port, data, keys, runtime, report: tell, show }) {
+export function localServer({ vite, root, port, data, keys, runtime, report: tell, show, tellsRoutes }) {
   let secrets = {};
   /** What is reported ends up on screen and in the chat, so keys are taken out of it first. */
   const report = (message) => tell(Object.values(secrets).reduce((text, value) => text.replaceAll(value, "•••"), message));
@@ -58,7 +58,7 @@ export function localServer({ vite, root, port, data, keys, runtime, report: tel
 
   const start = async () => {
     if (!hasServer(root)) return;
-    const { code, files } = await bundleServer(vite, root);
+    const { code, files } = await bundleServer(vite, root, { tellsRoutes });
     sources = new Set(files);
     const list = readList(root);
     const needs = Object.entries(list.needs ?? {});
@@ -129,6 +129,7 @@ export function localServer({ vite, root, port, data, keys, runtime, report: tel
 
   return {
     refresh,
+    url: () => url,
     /** Does something the app would do by itself, right now. Gives back how that went. */
     async run(key) {
       await turn;
