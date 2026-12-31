@@ -16,6 +16,8 @@ const Connection = Schema.Struct({
   expires: Schema.optionalKey(Schema.Number),
   /** Whether it was also allowed to look after domains. Only asked for when someone brings one. */
   domains: Schema.optionalKey(Schema.Boolean),
+  /** The same for Pages, for someone who uses a subdomain. */
+  pages: Schema.optionalKey(Schema.Boolean),
 });
 export type Connection = typeof Connection.Type;
 /** Tests point this at a fake. */
@@ -54,9 +56,9 @@ export function disconnect() {
   if (refresh) send("/revoke", { token: refresh, token_type_hint: "refresh_token" }).catch(() => {});
 }
 
-type Renewal = { refresh?: string; expires?: number; domains?: boolean };
+type Renewal = { refresh?: string; expires?: number; domains?: boolean; pages?: boolean };
 /** Trades a one-time code, or what is left of the last sign-in, for a token. */
-export async function tokens(fields: Record<string, string>): Promise<Renewal & { token: string }> {
+export async function tokens(fields: Record<string, string>): Promise<Renewal & { token: string; /** What was allowed, when Cloudflare says so. */ scope?: string }> {
   const failed = "Cloudflare couldn’t connect Hewr.";
   let response: Response;
   let raw: string;
@@ -76,6 +78,7 @@ export async function tokens(fields: Record<string, string>): Promise<Renewal & 
   if (typeof sent.access_token !== "string") throw new Problem(ODD, "/oauth2/token: no token");
   return {
     token: sent.access_token,
+    ...(typeof sent.scope === "string" ? { scope: sent.scope } : {}),
     ...(typeof sent.refresh_token === "string" ? { refresh: sent.refresh_token } : {}),
     expires: Date.now() + (Number(sent.expires_in) || 3600) * 1000,
   };
@@ -86,7 +89,8 @@ const MARGIN = 10 * 60_000;
 async function renew(old: Connection & { refresh: string }): Promise<Connection | null> {
   const same = () => connection()?.refresh === old.refresh;
   try {
-    const next = { ...old, ...(await tokens({ grant_type: "refresh_token", refresh_token: old.refresh })) };
+    const { scope: _, ...renewed } = await tokens({ grant_type: "refresh_token", refresh_token: old.refresh });
+    const next = { ...old, ...renewed };
     if (same()) save(next); // Not when the user disconnected meanwhile.
   } catch (error) {
     if (!(error instanceof Problem) || !/invalid_grant/.test(error.detail)) throw error;
@@ -248,7 +252,8 @@ export const putScript = Effect.fnUntraced(function* (to: Connection, script: st
   const result = yield* inAccount(to, `/workers/scripts/${script}`, { method: "PUT", body: form, seconds: 120 });
   return (result?.handlers ?? []) as string[];
 });
-export const deleteScript = (to: Connection, script: string) => inAccount(to, `/workers/scripts/${script}`, { method: "DELETE" });
+/** `force`: also when a subdomain still leads to it. */
+export const deleteScript = (to: Connection, script: string) => inAccount(to, `/workers/scripts/${script}?force=true`, { method: "DELETE" });
 
 /** Gives the Worker its public address. An account that never had one gets a name first; an existing name is never changed. */
 export const makePublic = Effect.fnUntraced(function* (to: Connection, script: string) {
@@ -330,3 +335,62 @@ export const attached = Effect.fnUntraced(function* (to: Connection) {
 export const attach = (to: Connection, { hostname, service, zone, domain }: { hostname: string; service: string; zone: string; domain: string }) =>
   inAccount(to, "/workers/domains", { method: "PUT", body: { hostname, service, zone_id: zone, zone_name: domain, enabled: true, previews_enabled: false }, seconds: 60 });
 export const detach = (to: Connection, id: string) => inAccount(to, `/workers/domains/${id}`, { method: "DELETE" });
+
+/* ---------- a subdomain, while the domain stays where it is ---------- */
+
+/**
+ * Workers only answer at domains the account looks after, but Pages answers at a subdomain of any. So this passes every visit on to the
+ * app, inside the account. ponytail: Cloudflare steers people from Pages to Workers; once Workers can do this, it can go.
+ */
+const FORWARD = `export default {
+  async fetch(request, env) {
+    try {
+      return await env.APP.fetch(request);
+    } catch {
+      return new Response("This app can’t be reached right now. Please try again later.", { status: 503, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+    }
+  },
+};`;
+const PAGES = "/pages/projects";
+export type Forward = { target: string; hosts: string[]; script: string };
+/** Null when there is none. */
+export const forward = (to: Connection, name: string) =>
+  inAccount(to, `${PAGES}/${name}`).pipe(
+    Effect.map((one): Forward | null => ({ target: String(one.subdomain), hosts: one.domains ?? [], script: String(one.deployment_configs?.production?.services?.APP?.service ?? "") })),
+    Effect.catch((problem) => (/\b8000007\b|project not found/i.test(problem.detail) ? Effect.succeed(null) : Effect.fail(problem))),
+  );
+/** Makes it, or leads it to the app again. Gives back where the subdomain has to point. */
+export const makeForward = Effect.fnUntraced(function* (to: Connection, name: string, script: string) {
+  const date = "2026-12-01";
+  const deployment_configs = { production: { compatibility_date: date, services: { APP: { service: script, environment: "production" } } } };
+  const there = yield* forward(to, name);
+  const made = yield* there
+    ? inAccount(to, `${PAGES}/${name}`, { method: "PATCH", body: { deployment_configs }, seconds: 60 })
+    : inAccount(to, PAGES, { method: "POST", body: { name, production_branch: "main", deployment_configs }, seconds: 60 });
+  const code = new FormData();
+  code.append("metadata", JSON.stringify({ main_module: "_worker.js", compatibility_date: date }));
+  code.append("_worker.js", new File([FORWARD], "_worker.js", { type: "application/javascript+module" }));
+  const bundle = yield* Effect.promise(() => new Response(code).blob()); // A form in a form: how Cloudflare's own tool sends it.
+  const form = new FormData();
+  form.append("manifest", "{}");
+  form.append("branch", "main");
+  form.append("_worker.bundle", new File([bundle], "_worker.bundle"));
+  yield* inAccount(to, `${PAGES}/${name}/deployments`, { method: "POST", body: form, seconds: 120 });
+  return String(made.subdomain);
+});
+export const addHost = (to: Connection, name: string, host: string) => inAccount(to, `${PAGES}/${name}/domains`, { method: "POST", body: { name: host }, seconds: 60 });
+/** How far Cloudflare is with it: "active" when it works. Null when it isn't there any more. */
+export const hostState = Effect.fnUntraced(function* (to: Connection, name: string, host: string) {
+  if (!(yield* forward(to, name))?.hosts.includes(host)) return null;
+  const one = yield* inAccount(to, `${PAGES}/${name}/domains/${host}`);
+  return { status: String(one.status), said: [one.verification_data?.error_message, one.validation_data?.error_message].filter(Boolean).join(" ") };
+});
+/** Look again now, rather than when Cloudflare gets to it. */
+export const hurryHost = (to: Connection, name: string, host: string) => inAccount(to, `${PAGES}/${name}/domains/${host}`, { method: "PATCH", body: {} });
+/** Its addresses have to go first. */
+export const removeForward = Effect.fnUntraced(function* (to: Connection, name: string) {
+  const there = yield* forward(to, name);
+  if (!there) return;
+  for (const host of there.hosts) if (!host.endsWith(".pages.dev")) yield* inAccount(to, `${PAGES}/${name}/domains/${host}`, { method: "DELETE" });
+  yield* inAccount(to, `${PAGES}/${name}`, { method: "DELETE", seconds: 60 });
+});

@@ -12,6 +12,9 @@ import type { Target } from "./site.ts";
  * An address of the user's own, bought anywhere. Cloudflare only answers for a domain it looks after, so the domain's settings are
  * copied to the user's account first, email above all, and then the user changes two lines where they bought it. Until they do,
  * nothing changes for anyone. A domain is never removed from their account: by then their email depends on it.
+ *
+ * Or only a subdomain: then the domain stays where it is, and one line there leads to a small piece in the user's account that passes
+ * every visit on to the app (`forward` in cloudflare.ts). A note of that kind has a `line`.
  */
 
 type Connection = cloudflare.Connection;
@@ -37,6 +40,15 @@ const save = (project: Target, note: Note) => {
 };
 
 /** People type "www." or leave it out as they like, so both work. ponytail: two addresses to a browser, so signing in at one isn't signing in at the other. */
+/** What passes visits on, one for each app. */
+const forwardOf = (project: Target) => `hewr-${project.id.replaceAll("-", "").slice(0, 12)}`;
+
+/** Which app answers at which address, whichever way it gets there. */
+export const attached = (project: Target, to: Connection) =>
+  noted(project)?.line
+    ? Effect.map(cloudflare.forward(to, forwardOf(project)), (one): cloudflare.Attached[] => (one?.hosts ?? []).map((hostname) => ({ id: "", hostname, service: one!.script })))
+    : cloudflare.attached(to);
+
 const hostsOf = ({ name, domain }: Pick<Note, "name" | "domain">) => (name === domain ? [name, `www.${name}`] : [name]);
 
 /** What the user sees of it. `attached`: what Cloudflare says, or null when it couldn't be asked. */
@@ -114,7 +126,7 @@ const emailOf = (settings: Setting[]) => {
 };
 const serversOf = (domain: string) => Effect.map(ask(domain, "NS"), (all) => all.filter(({ type }) => type === "NS").map(({ content }) => content));
 
-/* ---------- where it was bought ---------- */
+/* ---------- where it was bought, or its settings are ---------- */
 
 /** Checked 2026-12-30: Hostinger and GoDaddy, with their own help pages. */
 const SELLERS: { is: RegExp; seller: NonNullable<Address["seller"]> }[] = [
@@ -136,6 +148,17 @@ const SELLERS: { is: RegExp; seller: NonNullable<Address["seller"]> }[] = [
   },
 ];
 const ELSEWHERE = { name: "", steps: ["Sign in where you bought the domain, and open its settings.", "Look for “Nameservers”, and choose to use your own.", "Replace what is there with these two, then save."] };
+/** Where the line for a subdomain goes: wherever the domain's servers are, which isn't always where it was bought. */
+const KEEPERS: { is: RegExp; name: string; link: string; steps: string[] }[] = [
+  { is: /dns-parking\.com|hostinger/, name: "Hostinger", link: "https://hpanel.hostinger.com/domains", steps: ["Open your domains at Hostinger and choose Manage next to this one.", "Open DNS / Nameservers, and find where to add a new record."] },
+  { is: /domaincontrol\.com/, name: "GoDaddy", link: "https://dcc.godaddy.com/control/portfolio", steps: ["Open your domains at GoDaddy and choose this one.", "Open DNS, and choose to add a new record."] },
+  { is: /\.ns\.cloudflare\.com$/, name: "Cloudflare", link: "https://dash.cloudflare.com", steps: ["Open this domain at Cloudflare, then DNS and Records, and choose to add a record.", "Switch off “Proxy status” for the new record."] },
+];
+const keeperOf = (servers: string[]): NonNullable<Address["seller"]> => {
+  const known = KEEPERS.find(({ is }) => servers.some((server) => is.test(server)));
+  if (known) return { name: known.name, link: known.link, steps: known.steps };
+  return { name: "", steps: [`Sign in where your domain’s settings are. That is usually where you bought it, or where your website is. Its servers are called ${servers[0]}, which may tell you.`, "Open the domain’s DNS settings, and choose to add a new record."] };
+};
 /** As a person would say it: "NameCheap, Inc." is NameCheap. */
 const spoken = (company: string) =>
   company.replace(/^.*\bd\/b\/a\s+/i, "").split(",")[0]!.replace(/\s+(inc|llc|ltd|limited|gmbh|corp|co|s\.?a|b\.?v|pvt)\b.*$/i, "").trim().slice(0, 40);
@@ -188,16 +211,19 @@ const boughtPart = Effect.fnUntraced(function* (name: string) {
 const taken = (name: string) => new Problem(`Something else in your Cloudflare account already uses ${name}. Choose another address, like app.${name}.`);
 
 /** Says what using this address means. Changes nothing. `script` is the app online. */
-export const plan = Effect.fnUntraced(function* (project: Target, connection: Connection, typed: string, script: string) {
+export const plan = Effect.fnUntraced(function* (project: Target, connection: Connection, typed: string, whole: boolean, script: string) {
   const asked = nameFrom(typed);
   if (!asked) return yield* new Problem("That doesn’t look like a domain. It is something like yourshop.com.", typed.slice(0, 200));
   const before = noted(project);
   if (before && before.state !== "lost") return yield* new Problem(`Your app already has ${before.name}. Stop using that one first.`);
   // Longest first: what is in the account already needs no guessing.
-  const known = (yield* cloudflare.zones(connection)).filter(({ name }) => asked === name || asked.endsWith(`.${name}`)).sort((a, b) => b.name.length - a.name.length)[0];
+  const known = (connection.domains ? yield* cloudflare.zones(connection) : []).filter(({ name }) => asked === name || asked.endsWith(`.${name}`)).sort((a, b) => b.name.length - a.name.length)[0];
   const bought = known ? { domain: known.name, servers: yield* serversOf(known.name) } : yield* boughtPart(asked);
   if (!bought) return yield* new Problem(`Hewr can’t find ${asked}. Check the spelling. If you bought it just now, try again in an hour.`);
   const { domain, servers } = bought;
+  if (!whole && asked === domain) return yield* new Problem(`Put something in front of it, like app.${domain}. To use ${domain} itself, choose the whole domain.`);
+  // A domain the account looks after already needs no line: Hewr can set it up by itself.
+  if (!whole && known?.status !== "active") return yield* planLine(project, connection, asked, domain, servers, script);
   const name = asked === `www.${domain}` ? domain : asked;
   const hosts = hostsOf({ name, domain });
   const attached = yield* cloudflare.attached(connection);
@@ -239,6 +265,7 @@ export const plan = Effect.fnUntraced(function* (project: Target, connection: Co
   }
 
   const carryOut = Effect.fnUntraced(function* (to: Connection) {
+    if (before?.line) yield* cloudflare.removeForward(to, forwardOf(project)); // It had a subdomain before, which was lost.
     const zone = known ?? (yield* cloudflare.addZone(to, domain).pipe(
       Effect.mapError((problem) => (/\b(1049|1061|1097|1099|1105|1116|1117|1118)\b/.test(problem.detail) ? new Problem(`Cloudflare couldn’t add ${domain}. It may be too new, or be in another Cloudflare account.`, problem.detail) : problem)),
     ));
@@ -265,6 +292,63 @@ export const plan = Effect.fnUntraced(function* (project: Target, connection: Co
     if (active) yield* attach(project, to, script);
   });
   return { changes, carryOut };
+});
+
+const HERE = ["A", "AAAA", "CNAME"];
+/** The same for only a subdomain. The domain itself is never touched: the user adds the one line, and can take it away. */
+const planLine = Effect.fnUntraced(function* (project: Target, connection: Connection, name: string, domain: string, servers: string[], script: string) {
+  if (!connection.pages) return yield* new Problem("Hewr needs your permission at Cloudflare to use a subdomain.");
+  const old = once((yield* Effect.forEach(["A", "AAAA", "MX", "TXT"] as const, (type) => ask(name, type), { concurrency: "unbounded" })).flat());
+  if (old.some(({ type }) => !HERE.includes(type))) return yield* new Problem(`${name} is also used for something else, such as email. Choose another address, like my-app.${domain}.`);
+  const keeper = keeperOf(servers);
+  const at = keeper.name ? `at ${keeper.name}` : "where your domain’s settings are";
+  const changes: PartChange[] = [
+    {
+      id: "address",
+      title: `Use ${name} for your app`,
+      effect: `You add one line ${at}, and Hewr shows you which. ${domain} itself, its website and its email stay exactly as they are. The link your app has now keeps working. People who signed in there sign in once more at the new address, and what is only on their own device stays at the old one.`,
+      cost: "Free. Opened at this address, your app’s pictures and other files also count towards the 100,000 requests a day that a free Cloudflare account has.",
+      danger: false,
+    },
+  ];
+  if (old.length) {
+    changes.push({
+      id: "replace",
+      title: `Replace what is at ${name} now`,
+      effect: `If you have a website there, people will see your app instead, as soon as you change the line. To keep it, choose “Not now” and use another address.`,
+      cost: "No change in cost.",
+      danger: true,
+    });
+  }
+  const carryOut = Effect.fnUntraced(function* (to: Connection) {
+    const target = yield* cloudflare.makeForward(to, forwardOf(project), script);
+    const there = yield* cloudflare.forward(to, forwardOf(project));
+    if (!there?.hosts.includes(name)) {
+      yield* cloudflare.addHost(to, forwardOf(project), name).pipe(Effect.mapError((problem) => (/already/i.test(problem.detail) ? taken(name) : problem)), Effect.onError(() => Effect.ignore(cloudflare.removeForward(to, forwardOf(project)))));
+    }
+    save(project, {
+      name, domain, state: "waiting", account: to.account, zone: "", servers: [], line: { name: name.slice(0, -domain.length - 1), target }, seller: keeper, secured: false, email: null, copied: [], arrived: false, replaced: old,
+    });
+  });
+  return { changes, carryOut };
+});
+
+/** Whether the line is there and Cloudflare is ready. */
+const checkLine = Effect.fnUntraced(function* (project: Target, to: Connection, note: Note) {
+  const app = forwardOf(project);
+  const seen = (yield* ask(note.name, "CNAME").pipe(Effect.orElseSucceed((): Setting[] => []))).some(({ content }) => content === note.line!.target);
+  // Cloudflare looks less and less often by itself.
+  if (seen) yield* Effect.ignore(cloudflare.hurryHost(to, app, note.name));
+  const now = yield* cloudflare.hostState(to, app, note.name);
+  if (!now) return save(project, { ...note, state: "lost" });
+  if (now.status === "active") {
+    save(project, { ...note, state: "finishing", arrived: true });
+    return yield* look(project);
+  }
+  save(project, { ...note, arrived: seen });
+  if (seen && /^(error|blocked|deactivated)$/.test(now.status)) {
+    return yield* new Problem(`Cloudflare can’t use ${note.name} yet. Check that the line is exactly as shown, then try again in a few minutes. If it goes on, stop using it and choose another address.`, `${now.status} ${now.said}`);
+  }
 });
 
 /** Point the address at the app. What was there is noted before it is taken away, and put back if this fails. */
@@ -314,6 +398,7 @@ export const check = Effect.fnUntraced(function* (project: Target, to: Connectio
   if (!note || note.account !== to.account) return;
   if (note.state === "finishing") return yield* look(project);
   if (note.state !== "waiting") return;
+  if (note.line) return yield* checkLine(project, to, note);
   const zone = (yield* cloudflare.zones(to)).find(({ id }) => id === note.zone);
   if (!zone) return save(project, { ...note, state: "lost" }); // Cloudflare forgets a domain nobody pointed at it after 28 days.
   if (zone.status === "active") return yield* attach(project, to, script);
@@ -323,11 +408,17 @@ export const check = Effect.fnUntraced(function* (project: Target, to: Connectio
 
 /** The app is online again. */
 export const resume = Effect.fnUntraced(function* (project: Target, to: Connection, script: string) {
+  const note = noted(project);
+  if (note?.line && note.account === to.account && note.state !== "lost") {
+    yield* cloudflare.makeForward(to, forwardOf(project), script);
+    if (note.state === "online") save(project, { ...note, state: "finishing" });
+  }
+  if (note?.line) return yield* check(project, to, script);
   if (noted(project)?.state === "waiting") yield* check(project, to, script);
   else if (noted(project)?.state !== "lost") yield* attach(project, to, script);
 });
 
-/** The app goes offline. The address is kept for when it comes back. */
+/** The app goes offline. The address is kept for when it comes back. A subdomain goes on leading to what passes visits on, which then says so. */
 export const detach = Effect.fnUntraced(function* (to: Connection, script: string) {
   for (const { id, service } of yield* cloudflare.attached(to)) if (service === script) yield* cloudflare.detach(to, id);
 });
@@ -336,8 +427,12 @@ export const detach = Effect.fnUntraced(function* (to: Connection, script: strin
 export const leave = Effect.fnUntraced(function* (project: Target, to: Connection, script: string | null) {
   const note = noted(project);
   if (note && note.account !== to.account) return yield* new Problem("This address is in a different Cloudflare account. Connect that one to change it.");
+  if (note?.line) yield* cloudflare.removeForward(to, forwardOf(project));
   if (script) yield* detach(to, script);
-  if (note?.replaced.length) yield* putBack(to, note, hostsOf(note));
+  if (note && !note.line && note.replaced.length) yield* putBack(to, note, hostsOf(note));
   rmSync(file(project), { force: true });
-  return note?.name ?? "its own address";
+  const before = note?.line ? note.replaced.map(({ type, content }) => `${type} ${content}`).join(", ") : "";
+  return { name: note?.name ?? "its own address", detail: before ? `Before Hewr, it led to: ${before}` : null };
 });
+/** The app leaves Hewr: nothing of its address stays in the account. */
+export const forget = (project: Target, to: Connection) => (noted(project)?.line && noted(project)!.account === to.account ? cloudflare.removeForward(to, forwardOf(project)) : Effect.void);

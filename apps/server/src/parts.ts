@@ -33,7 +33,7 @@ const prefixOf = (project: Target) => `hewr-${site.nameFor(project)}-`;
 const everything = Effect.fnUntraced(function* (project: Target, connection: cloudflare.Connection) {
   const prefix = prefixOf(project);
   // Not knowing the addresses must not get in the way of the rest.
-  const attached = cloudflare.attached(connection).pipe(Effect.orElseSucceed(() => null));
+  const attached = domain.attached(project, connection).pipe(Effect.orElseSucceed(() => null));
   const [found, scripts, addresses] = yield* Effect.all([cloudflare.list(connection, prefix), cloudflare.scripts(connection), attached], { concurrency: "unbounded" });
   const kept = keeper.isThere(scripts) ? yield* keeper.talk<keeper.Overview>(connection, site.nameFor(project), null, "overview") : keeper.NOTHING;
   const cloud: site.Cloud = new Map(kept.databases.map((key) => [idOf("database", key), key]));
@@ -126,7 +126,7 @@ export const status = Effect.fnUntraced(function* (project: Target, earlier: Par
   // Undefined: couldn't be asked, so what is noted counts.
   const address = domain.view(project, online === undefined ? (looked ? "?" : null) : (online?.script ?? null), addresses);
   const shownSite = looked && address?.state === "online" ? { ...looked, url: `https://${address.name}` } : looked;
-  const view: PartsView = { address, domains: cloudflare.connection()?.domains ?? false, account: cloudflare.connection()?.name ?? null, parts: partsOf(project, needs, cloud, online), services: using, schedules: timed, moments, site: shownSite, busy: busy.has(project.id), plan: null, problem };
+  const view: PartsView = { address, domains: cloudflare.connection()?.domains ?? false, pages: cloudflare.connection()?.pages ?? false, account: cloudflare.connection()?.name ?? null, parts: partsOf(project, needs, cloud, online), services: using, schedules: timed, moments, site: shownSite, busy: busy.has(project.id), plan: null, problem };
   return view;
 });
 
@@ -264,18 +264,18 @@ const comeBack = Effect.fnUntraced(function* (project: Target, to: cloudflare.Co
 });
 
 /** Say what using a domain of their own means. Changes nothing yet. */
-export const planAddress = (project: Target, name: string) =>
+export const planAddress = (project: Target, name: string, whole: boolean) =>
   exclusive(
     project,
     Effect.gen(function* () {
       plans.delete(project.id);
       const connection = yield* cloudflare.current;
       if (!connection) return yield* new Problem("Connect your Cloudflare account first.");
-      if (!connection.domains) return yield* new Problem("Hewr needs your permission at Cloudflare to look after a domain.");
+      if (whole && !connection.domains) return yield* new Problem("Hewr needs your permission at Cloudflare to look after a domain.");
       yield* sameAccount(project, connection);
       const { online } = yield* everything(project, connection);
       if (!online) return yield* new Problem("Put your app online first, then give it an address of its own.");
-      const { changes, carryOut } = yield* domain.plan(project, connection, name, online.script);
+      const { changes, carryOut } = yield* domain.plan(project, connection, name, whole, online.script);
       return propose(project, connection.account, { about: "site", approve: "Use this address", changes }, carryOut);
     }),
   );
@@ -295,7 +295,7 @@ const withApp = (project: Target, work: (to: cloudflare.Connection, script: stri
 export const checkAddress = (project: Target) =>
   Effect.suspend(() => (busy.has(project.id) ? status(project) : withApp(project, (to, script) => (script ? domain.check(project, to, script) : Effect.void))));
 export const leaveAddress = (project: Target) =>
-  withApp(project, (to, script) => Effect.map(domain.leave(project, to, script), (name) => log(project, `Stopped using ${name}`)));
+  withApp(project, (to, script) => Effect.map(domain.leave(project, to, script), ({ name, detail }) => log(project, `Stopped using ${name}`, detail)));
 
 /** Say what going back to a moment means, for the app online and for what people saved in it. Changes nothing yet. */
 export const planBack = (project: Target, at: number) =>
@@ -372,6 +372,7 @@ export const leave = (project: Target) =>
   Effect.gen(function* () {
     const connection = yield* cloudflare.current;
     if (!connection || !existsSync(folder(project)) || site.recorded(project)?.account === undefined) return;
+    yield* Effect.ignore(domain.forget(project, connection));
     if (keeper.isThere(yield* cloudflare.scripts(connection))) yield* keeper.talk(connection, site.nameFor(project), null, "erase");
   }).pipe(Effect.ignore);
 
@@ -390,8 +391,8 @@ export const connect = (project: Target, token: string) =>
   );
 
 /** The same, on Cloudflare's own page in the browser. Stopping it is not a problem to report. */
-export const signIn = (project: Target, open: (url: string) => void, domains = false) =>
-  signin.signIn(open, domains).pipe(
+export const signIn = (project: Target, open: (url: string) => void, also?: "domains" | "pages") =>
+  signin.signIn(open, also).pipe(
     Effect.andThen(status(project)),
     Effect.catchCause((cause) => status(project, shown(cause))),
   );

@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { Effect } from "effect";
-import { CLIENT, connect, loginUrl, tokens } from "./cloudflare.ts";
+import { CLIENT, connect, connection, loginUrl, tokens } from "./cloudflare.ts";
 import { explain, Problem } from "./problem.ts";
 
 /**
@@ -16,7 +16,9 @@ const BACK = `${START}callback`;
 /** Exactly what was ticked for Hewr at Cloudflare. `offline_access` lets Hewr stay connected. */
 const SCOPE = "workers-scripts.admin queues.write workers-r2.write account-settings.read offline_access";
 /** Only for someone who brings a domain: it reaches every domain they have. Must be ticked for Hewr at Cloudflare as well, as optional. */
-const FOR_DOMAINS = " zone.read dns.write";
+const FOR_DOMAINS = "zone.read dns.write";
+/** Only for someone who uses a subdomain. Ticked in the same way. */
+const FOR_PAGES = "page.write";
 const PATIENCE = 10 * 60_000;
 
 type Answer = { code: string; tell: (text: string) => void };
@@ -98,16 +100,24 @@ async function browse(verifier: string, open: (url: string) => void, scope: stri
 }
 
 /** False when the user stopped it. `open` shows an address in the browser. */
-export const signIn = Effect.fnUntraced(function* (open: (url: string) => void, domains = false) {
+export const signIn = Effect.fnUntraced(function* (open: (url: string) => void, also?: "domains" | "pages") {
+  const had = connection(); // What was allowed before is asked for again, or it would be lost.
+  const extra = [...(also === "domains" || had?.domains ? [FOR_DOMAINS] : []), ...(also === "pages" || had?.pages ? [FOR_PAGES] : [])];
   const verifier = randomBytes(32).toString("base64url");
   const attempt = <A>(work: () => Promise<A>) =>
     Effect.tryPromise({ try: work, catch: (error) => (error instanceof Problem ? error : explain(String(error), "Cloudflare couldn’t connect Hewr.")) });
-  const answer = yield* attempt(() => browse(verifier, open, domains ? SCOPE + FOR_DOMAINS : SCOPE));
+  const answer = yield* attempt(() => browse(verifier, open, [SCOPE, ...extra].join(" ")));
   if (!answer) return false;
-  yield* attempt(() => tokens({ grant_type: "authorization_code", code: answer.code, redirect_uri: BACK, code_verifier: verifier })).pipe(
-    Effect.flatMap(({ token, ...renewal }) => connect(token, { ...renewal, ...(domains ? { domains } : {}) })),
+  const allowed = yield* attempt(() => tokens({ grant_type: "authorization_code", code: answer.code, redirect_uri: BACK, code_verifier: verifier })).pipe(
+    Effect.flatMap(({ token, scope, ...renewal }) => {
+      // Extras can be unticked on Cloudflare's page.
+      const given = (wanted: string) => extra.includes(wanted) && (!scope || wanted.split(" ").every((one) => scope.split(" ").includes(one)));
+      const allowed = { ...(given(FOR_DOMAINS) ? { domains: true } : {}), ...(given(FOR_PAGES) ? { pages: true } : {}) };
+      return Effect.as(connect(token, { ...renewal, ...allowed }), allowed);
+    }),
     Effect.tap(() => Effect.sync(() => answer.tell("Hewr is connected. You can close this page and go back to Hewr."))),
     Effect.onError(() => Effect.sync(() => answer.tell("Hewr was not connected. Go back to Hewr to see why."))),
   );
+  if (also && !(also in allowed)) return yield* new Problem("Cloudflare is connected, but without the permission this needs. Try again, and leave everything ticked on Cloudflare’s page.");
   return true;
 });
