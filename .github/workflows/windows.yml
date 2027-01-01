@@ -11,7 +11,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        files: ["codex", "{server,chats,queries}", "{site,parts,preview,signin,translate}"]
+        include:
+          - files: codex
+          - files: "{server,chats,queries}"
+          - files: "{parts,preview,signin,translate}"
+          # By far the slowest, so in two halves: together they sometimes ran out of time.
+          - { files: site, part: "--test-name-pattern=^apps$" }
+          - { files: site, part: "--test-skip-pattern=^apps$" }
     runs-on: windows-latest
     timeout-minutes: 12
     steps:
@@ -27,7 +33,7 @@ jobs:
       - if: matrix.files != 'codex'
         shell: pwsh
         run: '"CodexSandboxOffline", "CodexSandboxOnline" | ForEach-Object { New-LocalUser $_ -NoPassword }'
-      - run: node --test --test-timeout=300000 "apps/server/src/${{ matrix.files }}.test.ts"
+      - run: node --test --test-timeout=300000 ${{ matrix.part && format('''{0}''', matrix.part) }} "apps/server/src/${{ matrix.files }}.test.ts"
 
   installer:
     runs-on: windows-latest
