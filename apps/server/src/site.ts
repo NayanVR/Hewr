@@ -137,6 +137,14 @@ const output = (project: Target) => join(folder(project), "build");
 const tryOut = (project: Target, connection: Connection, { id, name, pending }: Ready["steps"][number]) =>
   rehearse(name, pending, inKeeper(connection, nameFor(project), keyOf(id)));
 
+/** Turns a copy of an app into what goes online. In an object so that the tests can make the same app only once. */
+export const workshop = {
+  build: Effect.fnUntraced(function* (cwd: string, out: string) {
+    yield* installPackages(cwd);
+    return yield* exec(process.execPath, [join(serverRoot, "runtime/build.mjs"), out], { cwd, env: nodeEnv(), timeout: 5 * 60_000 });
+  }),
+};
+
 /** Build the app as it is now, or as it was in version `at`, away from everything else, and see what its databases still need. Changes nothing online. */
 export const prepare = Effect.fnUntraced(function* (project: Target, connection: Connection, cloud: Cloud, online: Online | null, at: string | null = null) {
   const cwd = join(projectsDir, ".chats", `online-${project.id}`);
@@ -196,8 +204,7 @@ export const prepare = Effect.fnUntraced(function* (project: Target, connection:
     }
 
     // Last, because it takes the longest.
-    yield* installPackages(cwd);
-    const { code, out: log } = yield* exec(process.execPath, [join(serverRoot, "runtime/build.mjs"), out], { cwd, env: nodeEnv(), timeout: 5 * 60_000 });
+    const { code, out: log } = yield* workshop.build(cwd, out);
     if (code !== 0) return yield* new Problem(UNREADY, log.trim().slice(-4_000));
     const hasServer = existsSync(join(cwd, "server/index.ts"));
     const timed = hasServer ? (yield* readSchedules(cwd)).all : [];

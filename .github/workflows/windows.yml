@@ -5,13 +5,22 @@ on:
   push: { branches: [main], tags: ["v*"] }
   workflow_dispatch:
 permissions: { contents: read }
+# A newer push takes the place of the older one, and a release that of the run on main for the same commit. Never the other way around.
+concurrency:
+  group: ${{ github.head_ref || github.sha }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   tests:
     strategy:
       fail-fast: false
       matrix:
-        files: ["codex", "{server,chats,queries}", "{site,parts,preview,signin,translate,asks,tour}"]
+        files: ["codex", "{server,chats,queries}", "{parts,preview,signin,translate,asks,tour}"]
+        only: [""]
+        # Putting apps online takes the longest. The second of these has everything that the first leaves out, so no test can be forgotten.
+        include:
+          - { files: site, only: "--test-name-pattern=^apps" }
+          - { files: site, only: "--test-skip-pattern=^apps" }
     runs-on: windows-latest
     timeout-minutes: 12
     steps:
@@ -27,7 +36,7 @@ jobs:
       - if: matrix.files != 'codex'
         shell: pwsh
         run: '"CodexSandboxOffline", "CodexSandboxOnline" | ForEach-Object { New-LocalUser $_ -NoPassword }'
-      - run: node --test --test-timeout=300000 "apps/server/src/${{ matrix.files }}.test.ts"
+      - run: node --test --test-timeout=300000 ${{ matrix.only && format('"{0}"', matrix.only) }} "apps/server/src/${{ matrix.files }}.test.ts"
 
   installer:
     runs-on: windows-latest

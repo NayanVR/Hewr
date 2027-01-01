@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { Shoot } from "./look.ts";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -56,6 +57,20 @@ const { listen } = await import("./hub.ts");
 const { killAll } = await import("./proc.ts");
 const run = Effect.runPromise;
 const KEY = "test-token-0123456789-abcdefghij";
+
+// Every app is really built, but the very same files only once: that is most of the time these tests take.
+const { build } = site.workshop;
+const built = new Map<string, Promise<{ dir: string; done: Effect.Success<ReturnType<typeof build>> }>>();
+site.workshop.build = Effect.fnUntraced(function* (cwd: string, out: string) {
+  const files = execFileSync("git", ["rev-parse", "HEAD^{tree}"], { cwd, encoding: "utf8" });
+  if (!built.has(files)) {
+    const dir = mkdtempSync(join(home, "built-"));
+    built.set(files, run(build(cwd, dir)).then((done) => ({ dir, done })));
+  }
+  const { dir, done } = yield* Effect.promise(() => built.get(files)!);
+  cpSync(dir, out, { recursive: true });
+  return done;
+});
 
 before(() => run(cloudflare.connect(KEY)));
 after(() => {
