@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join, normalize, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { app, BrowserWindow, ipcMain, nativeTheme, net, protocol, shell } from "electron";
+import type { Shoot } from "../../server/src/look.ts";
 
 const here = import.meta.dirname;
 const rendererDir = join(here, "../renderer");
@@ -38,11 +39,11 @@ function startServer() {
     server = child;
     // Over the private channel: environment variables and arguments are visible to other processes.
     child.send({ token });
-    child.on("message", async (message: { port: number } | { look: string; url: string }) => {
+    child.on("message", async (message: { port: number } | { look: string; what: Shoot }) => {
       if ("port" in message) return resolve({ url: `ws://127.0.0.1:${message.port}`, token });
       // Loaded late, like the updater: opening Hewr comes first.
-      const pictures = await import("./camera.ts").then(({ photograph }) => photograph(message.url)).catch((error) => void console.error("No picture:", error));
-      if (child.connected) child.send({ look: message.look, pictures });
+      const shots = await import("./camera.ts").then(({ photograph }) => photograph(message.what)).catch((error) => void console.error("No picture:", error));
+      if (child.connected) child.send({ look: message.look, shots });
     });
     child.once("exit", (code) => {
       if (quitting) return;

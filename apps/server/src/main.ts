@@ -19,17 +19,17 @@ process.on("disconnect", shutdown);
 const start = (token: string, port?: number) => Effect.runPromise(serve(token, port).pipe(Scope.provide(Scope.makeUnsafe())));
 
 /** The desktop app has the browser, so it takes the pictures. */
-const camera: Camera = (url) =>
+const camera: Camera = (what) =>
   new Promise((resolve, reject) => {
     const id = randomUUID();
-    const heard = (message: { look?: string; pictures?: Awaited<ReturnType<Camera>> }) => {
+    const heard = (message: { look?: string; shots?: Awaited<ReturnType<Camera>> }) => {
       if (message.look !== id) return;
       process.off("message", heard);
-      if (message.pictures) resolve(message.pictures);
+      if (message.shots) resolve(message.shots);
       else reject(new Error("The window could not take a picture."));
     };
     process.on("message", heard);
-    process.send?.({ look: id, url });
+    process.send?.({ look: id, what });
   });
 
 if (process.send) {

@@ -312,12 +312,15 @@ Whichever AI did it, and before it joins the app (`improve` in `chats.ts`). A me
     the app's own steps. It finds what can't work, or reads a whole table to find a few rows. A question put together from pieces isn't seen.
   - *The weight*: what a browser gets before the first screen, 120 kB at most.
 
-- **The AI sees what it made** (`look.ts`, and `camera.ts` in the desktop app). When at least 25 lines of what people see are new, Hewr opens the app in a window nobody sees and
-  gives the AI two pictures, phone and computer, once per message. Never of the person's preview: the app runs once more with nothing saved and no keys, Hewr fills in the
-  form for becoming the owner if there is one, and all of it is thrown away. Claude opens the pictures with its Read tool, Codex gets them with the message.
-  If making it nicer fails, or the plan runs out halfway, the work goes back to how it was when nothing was wrong (`good`), and joins. Only the first
-  screen is seen, lists from the server are empty, and without the desktop app there are no pictures.
-  Taking both: 1.6 s for a small app with a server, of which the browser is 1.3 (2027-01-01); longer the first time, when Vite prepares the packages. Then the AI's own look, and what that uses of the plan.
+- **The AI sees what it made** (`look.ts`, `tour.ts`, and `camera.ts` in the desktop app). When at least 25 lines of what people see are new, Hewr opens the app in a window nobody
+  sees and gives the AI pictures of up to four screens, each on a phone and a computer, once per message. Lines in `src/index.css` count four times, because a few of them change every screen.
+  Which screens is up to the AI: it leaves a `hewr-look.json` with the screens, what to press to get there, examples to send to the server and what the browser should
+  have saved. Hewr takes that file away, as with questions, and without one shows the first screen. Never the person's preview or their data: the app runs once more with nothing
+  saved and no keys, Hewr becomes its owner, sends the examples, and throws all of it away. Requests go only to `/api/` of that copy. What the server refuses and
+  what breaks on a screen is told to the AI along with the pictures. Claude opens them with its Read tool, Codex gets them with the message.
+  The AI is told to say only of these screens that it looked at them. If making it nicer fails, or the plan runs out halfway, the work goes back to how it was when
+  nothing was wrong (`good`), and joins. The form for signing in is not seen, a long page only in part (`#id` in the address starts at that part), and without the desktop app there are no pictures.
+  One screen takes about 1.6 s, four about 3 (2027-01-01); longer the first time, when Vite prepares the packages. Then the AI's own look, and what that uses of the plan.
 
 Measured with 50,000 orders in the Keeper, on this computer (2026-12-31): one customer's 20 orders read 50,020 rows without an index and 21 with one; the latest
 50 orders 100,000 and 50. A free account may read 5 million rows a day. Each index adds one written row to every order saved. A small shop's first visit, as on a phone with
