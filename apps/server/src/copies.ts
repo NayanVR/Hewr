@@ -88,10 +88,16 @@ export const removeAll = Effect.fnUntraced(function* (project: ProjectRow) {
   }
 });
 
+export function hasCheck(cwd: string) {
+  try {
+    return Boolean(pnpmPath && JSON.parse(read(join(cwd, "package.json")) || "{}").scripts?.check);
+  } catch {
+    return true; // The AI broke the file, and the check will say so.
+  }
+}
 /** Runs the app's own check. Null when all is well, or when there is nothing to check with. */
 export const check = Effect.fnUntraced(function* (cwd: string) {
-  const { scripts } = JSON.parse(read(join(cwd, "package.json")) || "{}") as { scripts?: Record<string, string> };
-  if (!scripts?.check || !pnpmPath) return null;
+  if (!pnpmPath || !hasCheck(cwd)) return null;
   const { code, out } = yield* exec(process.execPath, [pnpmPath, "run", "check"], { cwd, env: nodeEnv({ CI: "1" }) });
   return code === 0 ? null : out.trim().slice(-4_000);
 });

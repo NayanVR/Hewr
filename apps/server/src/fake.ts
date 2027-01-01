@@ -48,6 +48,7 @@ if (process.argv[2] === "--help") { console.log("--system-prompt-snapshot <on|of
 const say = (line) => console.log(JSON.stringify(line));
 const stream = (event) => say({ type: "stream_event", event });
 const prompt = readFileSync(0, "utf8");
+const slow = prompt.includes("slow") && !prompt.includes("Hewr looked at it before"); // Hewr has a word for it too.
 if (process.argv.includes("lost")) {
   say({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["No conversation found with session ID: lost"] });
   process.exit(1);
@@ -58,17 +59,18 @@ stream({ type: "message_start", message: { id: "m1" } });
 stream({ type: "content_block_start", index: 0, content_block: { type: "text" } });
 for (const word of ["Making", " it", " now"]) stream({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: word } });
 // Before anything is written: tests stop it as soon as they see the file.
-if (prompt.includes("slow")) process.on("SIGINT", () => { appendFileSync(file, " (stopped)"); setTimeout(() => process.exit(1), 300); });
+if (slow) process.on("SIGINT", () => { appendFileSync(file, " (stopped)"); setTimeout(() => process.exit(1), 300); });
 if (prompt.includes("conflict markers")) {
   for (const [, clash] of prompt.matchAll(/^- (.+)$/gm))
     if (!existsSync("stubborn")) writeFileSync(clash, readFileSync(clash, "utf8").replace(/^(<{7}|={7}|>{7}).*\\n/gm, ""));
-} else if (prompt.includes("do not work together")) writeFileSync("fixed.txt", "");
+} else if (/do not work together|does not pass its check/.test(prompt)) writeFileSync("fixed.txt", "");
+else if (prompt.includes("Hewr looked at it before")) writeFileSync("server/told.txt", prompt);
 else {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, prompt);
 }
 writeFileSync("node_modules/claude-args.json", JSON.stringify(process.argv)); // Where git does not look.
-if (prompt.includes("slow")) {
+if (slow) {
   setInterval(() => {}, 1000);
 } else {
   setTimeout(() => {

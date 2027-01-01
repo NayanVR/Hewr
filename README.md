@@ -35,7 +35,7 @@ packages/contracts   Every type and schema that crosses the wire.
 
 One message, start to finish: `chat.send` → `chats.send` → `copies.ready` brings the chat's own copy up to date →
 `providers.choose` picks the AI tool → `claude.ts` or `codex.ts` runs it and turns its output into plain-language steps → `hub` streams them to the UI
-→ `chats.join` makes the result part of the app.
+→ `improve` checks the work and has the AI mend what is wrong → `chats.join` makes the result part of the app.
 
 The server is written with [Effect](https://effect.website) 4, and both sides talk over Effect RPC, defined in
 `packages/contracts`. In the UI only `wire.ts` knows about Effect; React calls `api("chat.send", …)` and gets a promise.
@@ -292,6 +292,42 @@ API directly. `/api/_hewr` is answered by `around.mjs` and says which version is
 - **Databases move by steps**, `server/migrations/<key>/0001_name.sql`. Each runs once, whole or not at all, noted in the
   database's own `_hewr_steps`. One that was rewritten after it ran stops publishing.
   Files are sent before a database is touched, so a bad connection never leaves the old app on changed tables.
+
+### Hewr checks the work itself
+
+Whichever AI did it, and before it joins the app (`improve` in `chats.ts`). A message that changed nothing isn't checked.
+
+- **The app's own check has to pass**: types and build, about 4 seconds for a small app. If not, it goes back to the AI, twice at most. After that it stays out of the app, and
+  the person writes on, adds it as it is or throws it away.
+- **Nobody who isn't signed in gets past `/api/open/`** (`runtime/stranger.mjs`). Hono knows every address an app has. Hewr runs the server with an empty database and calls each
+  address outside `/api/open/` twice: with nothing, and with a made-up sign-in. Anything but 401 or 403 goes back to the AI, and keeps the app's work out just like a failed check.
+  It can't know what *ought* to be private: something put under `/api/open/` is taken to be meant for everyone. It is skipped for apps without Hono, and when the runtime
+  can't be downloaded or doesn't answer within a minute.
+- **Advice goes back once and keeps nothing out** (`advice.ts`), and only about what is new:
+  - *The database* (`runtime/queries.mjs`): it reads the questions from the server's code and asks SQLite how it would answer them, in an empty database made with
+    the app's own steps. It finds what can't work, or reads a whole table to find a few rows. A question put together from pieces isn't seen.
+  - *The weight*: what a browser gets before the first screen, 120 kB at most.
+
+Measured with 50,000 orders in the Keeper, on this computer (2026-12-31): one customer's 20 orders read 50,020 rows without an index and 21 with one; the latest
+50 orders 100,000 and 50. A free account may read 5 million rows a day. Each index adds one written row to every order saved. A small shop's first visit, as on a phone with
+slow 4G: 0.9 s with 72 kB, and 2.0 s with 166 kB when a chart comes along at once.
+
+### The server of an app
+
+New apps use Hono, and have one layout, described with an example in the starter's `CLAUDE.md`; a test runs that very example. `/api/open/` is for anyone and the rest needs signing in.
+**Passwords and sessions are never written by the AI**: `server/sign-in.ts` comes with the starter. Apps from before this have no Hono and stay as they are.
+- **Becoming the owner** takes a code that only the link on the Online page has (`ownerLink` in `site.ts`). It is made from the part of the app's id that never leaves this
+  computer, and goes along as `HEWR.owner`. The preview asks for none. Put online without Hewr, nobody can become the owner until `HEWR_OWNER` is set.
+- **Guessing passwords**: in a quarter of an hour 10 wrong ones from one place for one name, 50 from one place and 100 for one name. Someone with many
+  places to call from can still keep a person from signing in for a while; who is signed in stays so.
+`around.mjs` gets Hono's errors back out, because Hono would answer a bare 500 and nobody would hear why.
+
+### Files that browsers keep
+
+The build puts the files whose name changes with their content in `/_hewr/`, and browsers keep those for a year, so a next visit took 0.19 s and not 0.35.
+**Cloudflare gives the main page for a file that is gone, and a browser would keep that too.** So files stay online for a month after they were replaced (`keepOld` in `site.ts`),
+and a page that can't load one starts afresh (`again` in `build.mjs`). It only fetches again what the server really has. The setting, `_headers`, is what Cloudflare's own
+tool sends (read in wrangler 4.177); not yet tried on a real account.
 
 ### An update can't lose data
 

@@ -125,7 +125,8 @@ export const status = Effect.fnUntraced(function* (project: Target, earlier: Par
   const looked = yield* site.view(project, online);
   // Undefined: couldn't be asked, so what is noted counts.
   const address = domain.view(project, online === undefined ? (looked ? "?" : null) : (online?.script ?? null), addresses);
-  const shownSite = looked && address?.state === "online" ? { ...looked, url: `https://${address.name}` } : looked;
+  const named = looked && address?.state === "online" ? { ...looked, url: `https://${address.name}` } : looked;
+  const shownSite = named && online && named.url ? { ...named, owner: yield* site.ownerLink(project, named.url) } : named;
   const view: PartsView = { address, domains: cloudflare.connection()?.domains ?? false, pages: cloudflare.connection()?.pages ?? false, account: cloudflare.connection()?.name ?? null, parts: partsOf(project, needs, cloud, online), services: using, schedules: timed, moments, site: shownSite, busy: busy.has(project.id), plan: null, problem };
   return view;
 });

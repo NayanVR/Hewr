@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { after } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -72,7 +72,10 @@ export async function newProject(files: Record<string, string> = {}) {
   const path = join(home, "apps", id);
   mkdirSync(path, { recursive: true });
   fakeApp(path);
-  for (const [name, content] of Object.entries(files)) writeFileSync(join(path, name), content);
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(path, name)), { recursive: true });
+    writeFileSync(join(path, name), content);
+  }
   await run(git.init(path));
   projects.insert({ id, name: "App", path, port: await freePort(), lastRequest: "", updatedAt: 0, instructions: "", model: null, pinned: false, archived: false });
   const chat = newChat(projects.get(id)!);
@@ -106,7 +109,7 @@ export function follow({ api }: Awaited<ReturnType<typeof connect>>, id: string,
   );
   const until = async (what: string, met: () => boolean) => {
     for (let waited = 0; !met(); waited += 20) {
-      assert.ok(waited < 30_000, `gave up waiting for: ${what}`);
+      assert.ok(waited < 30_000, `gave up waiting for: ${what}. Seen: ${kinds().join(", ")}${running ? ", still running" : ""}`);
       await sleep(20);
     }
   };

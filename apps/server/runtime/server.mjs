@@ -10,6 +10,9 @@ import { servicesOf } from "./known.mjs";
 /** The version of Cloudflare's runtime apps are written for. The preview's own must be at least this new. */
 export const RUNTIME = { date: "2026-12-01", flags: ["nodejs_compat"] };
 
+/** Where the files are whose name changes with what is in them, so that a browser may keep them. A folder of our own: an app may have an `assets` with others. */
+export const KEPT = "_hewr";
+
 /** The app's own Vite. */
 export const loadVite = async (root) => import(pathToFileURL(createRequire(join(root, "package.json")).resolve("vite")).href);
 
@@ -48,7 +51,7 @@ export const readList = (root) => (existsSync(join(root, "hewr.json")) ? JSON.pa
 
 /** What is really started: the app's server, with the Keeper around it and, if it does things by itself, what decides when. */
 const ENTRY = "hewr-server";
-function entryPlugin(root) {
+function entryPlugin(root, tellsRoutes) {
   const { all, database } = schedulesOf(readList(root));
   const path = (file) => JSON.stringify(file.replaceAll("\\", "/"));
   const ours = (file) => path(join(import.meta.dirname, file));
@@ -58,7 +61,8 @@ function entryPlugin(root) {
 ${there ? `import app from ${server};` : "const app = { fetch: () => new Response(null, { status: 404 }) };"}
 import { withSchedules } from ${ours("schedule.mjs")};
 ${there ? `export * from ${server};` : ""}
-export default around(${all.length ? `withSchedules(app, ${JSON.stringify(all)}, "${bindingOf(database)}")` : "app"});`;
+const server = around(${all.length ? `withSchedules(app, ${JSON.stringify(all)}, "${bindingOf(database)}")` : "app"});
+export default ${tellsRoutes ? `{ ...server, fetch: (request, env, ctx) => (new URL(request.url).pathname === "${ROUTES}" ? Response.json(app.routes?.map(({ method, path }) => ({ method, path })) ?? null) : server.fetch(request, env, ctx)) }` : "server"};`;
   return {
     name: ENTRY,
     enforce: "pre",
@@ -80,13 +84,16 @@ function checkList(root, files) {
   }
 }
 
+/** Which addresses an app has. Only answered where `stranger.mjs` runs it. */
+export const ROUTES = "/_hewr_routes";
+
 /** The server as one file, and the files it was made from. */
-export async function bundleServer(vite, root) {
+export async function bundleServer(vite, root, { tellsRoutes = false } = {}) {
   const built = await vite.build({
     root,
     configFile: false,
     publicDir: false,
-    plugins: [entryPlugin(root)],
+    plugins: [entryPlugin(root, tellsRoutes)],
     logLevel: "silent", // Errors are thrown.
     ssr: { noExternal: true, target: "webworker" },
     define: { "process.env.NODE_ENV": '"production"' },

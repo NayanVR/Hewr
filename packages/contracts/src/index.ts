@@ -203,6 +203,8 @@ export const SiteView = Struct({
   state: Literals(["current", "behind", "missing", "unknown"]),
   /** Whether the link was seen working. A new one can take a few minutes. */
   steady: Boolean,
+  /** The link to become its owner with, as long as it has none. */
+  owner: NullOr(String),
 });
 export type SiteView = typeof SiteView.Type;
 /** An address of the user's own for the app online. */

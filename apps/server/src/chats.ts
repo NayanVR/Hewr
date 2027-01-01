@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join as joinPath } from "node:path";
 import { type About, type Ask, type Chat, type ChatItem, type Project, type Provider } from "@hewr/contracts";
 import { Cause, Deferred, Effect, Semaphore, Stream } from "effect";
+import { adviceOn, strangersIn } from "./advice.ts";
 import { takeAsk } from "./asks.ts";
 import { changesBetween, wantsOf } from "./cards.ts";
 import * as copies from "./copies.ts";
@@ -146,7 +147,7 @@ export const send = (project: ProjectRow, chat: ChatRow, text: string, about?: A
       const news = chat.unjoined ? null : yield* newsFor(chat, project.path, base);
       chats.update(id, { unjoined: true, ...(chat.unjoined ? {} : { base }) });
       const prompt = [news, connectionNews(project, chat), about?.context, text].filter(Boolean).join("\n\n");
-      const problem = yield* converse(project, chat, cwd, held, prompt, asked);
+      const problem = (yield* converse(project, chat, cwd, held, prompt, asked)) ?? (yield* improve(project, chat, cwd, held, base));
       if (!problem) return yield* join(project, chat, cwd, held, text);
       if (!(yield* git.hasWork(cwd, base))) chats.update(id, { unjoined: false });
       return problem;
@@ -222,6 +223,49 @@ Only if the two truly contradict each other and nothing said here settles it: ke
 the person, in one plain question, which of the two they want.`;
 const broken = (output: string) => `(This is from Hewr, not from the person.) Your work here is done, but the app has also changed meanwhile, and the two do not work together yet.
 Fix it so that both do. This is what \`pnpm run check\` reports:\n${output}`;
+
+const unready = (output: string | null, strangers: string[], advice: string[]) =>
+  [
+    "(This is from Hewr, not from the person.) Your work here is nearly done. Hewr looked at it before it becomes part of the app.",
+    output !== null && `It does not pass its check. Mend that first. This is what \`pnpm run check\` reports:\n${output}`,
+    strangers.length && `Hewr called the app's server as a stranger. Mend this before anything else:\n${strangers.map((one) => `- ${one}`).join("\n")}`,
+    advice.length &&
+      `This would not work, or get slow:\n${advice.map((one) => `- ${one}`).join("\n")}
+Mend what can't work. For a question to the database that is slow, add an index in a new step in \`server/migrations\`; a step you made for this same message may be
+changed instead. Leave it as it is when that table will always stay small.`,
+    "Change nothing else, run `pnpm run check` again, and say in at most one short sentence, without technical words, that you made the app ready.",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+/** Runs the app's own check, and shows that it does. */
+const checked = (chat: string, cwd: string) => {
+  if (!copies.hasCheck(cwd)) return Effect.succeed(null);
+  const step = { kind: "step", action: "run", label: "Checking that everything works" } as const;
+  return Effect.acquireUseRelease(
+    Effect.sync(() => ({ item: post(chat, { ...step, state: "running" }), state: "stopped" as "stopped" | "done" | "failed" })),
+    (shown) => copies.check(cwd).pipe(Effect.tap((output) => Effect.sync(() => (shown.state = output === null ? "done" : "failed")))),
+    ({ item, state }) => Effect.sync(() => update(chat, { ...step, id: item.id, state })),
+  );
+};
+
+/**
+ * Hewr looks at the work itself before it joins, whichever AI did it. An app that doesn't pass its check, or lets strangers in, goes back twice at most, and then stays out of
+ * the app until the person decides. Advice is given once, and never keeps anything out.
+ */
+const improve = (project: ProjectRow, chat: ChatRow, cwd: string, held: Work, base: string) =>
+  Effect.gen(function* () {
+    if (!(yield* git.hasWork(cwd, base))) return null; // Only a question was answered.
+    for (let tries = 0; ; tries++) {
+      yield* copies.install(cwd);
+      const output = yield* checked(chat.id, cwd);
+      const [strangers, advice] = yield* Effect.all([output === null ? strangersIn(cwd) : Effect.succeed([]), tries ? Effect.succeed([]) : adviceOn(project, cwd)], { concurrency: 2 });
+      if (output === null && !strangers.length && !advice.length) return null;
+      if (tries === 2) return { code: "failed", text: "Hewr checked this, and something in it doesn’t work yet." } satisfies AgentProblem;
+      const problem = yield* converse(project, chats.get(chat.id) ?? chat, cwd, held, unready(output, strangers, advice));
+      if (problem) return problem;
+    }
+  }).pipe(Effect.raceFirst(Deferred.await(held.stop).pipe(Effect.as(STOPPED))));
 
 /** Put a chat's work on top of the app as it is now, see that the result holds up, and only then change the app. */
 const join = (project: ProjectRow, chat: ChatRow, cwd: string, held: Work, label: string) =>

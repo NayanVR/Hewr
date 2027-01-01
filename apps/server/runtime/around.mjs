@@ -74,6 +74,7 @@ function database(key) {
 function envFor(env) {
   const { KEEPER: _, HEWR: __, ...own } = env;
   for (const [name, key] of Object.entries(HEWR.databases ?? {})) own[name] = database(key);
+  if (HEWR.owner !== undefined) own.HEWR_OWNER = HEWR.owner; // What it takes to become the owner; `sign-in.ts` asks for it.
   return own;
 }
 
@@ -120,12 +121,17 @@ async function opened(request, ctx) {
 }
 
 export function around(app) {
+  // Hono would turn an error into a bare "500", and nobody would hear what went wrong. Its own refusals stay answers.
+  app.onError?.((error) => {
+    if (error.getResponse) return error.getResponse();
+    throw error;
+  });
   const server = {
     ...app,
     async fetch(request, env, ctx) {
       const { pathname } = new URL(request.url);
       if (pathname !== "/api/_hewr") {
-        const what = `${request.method} /api/${pathname.split("/")[2] ?? ""}`;
+        const what = `${request.method} ${/^\/api\/(?:open\/)?[^/]*/.exec(pathname)?.[0] ?? "/api/"}`;
         try {
           const answer = await app.fetch(request, envFor(env), ctx);
           if (answer.status >= 500) note(ctx, { counts: ["wrong"], wrong: { what, said: `Answered ${answer.status}` } });

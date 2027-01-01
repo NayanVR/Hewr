@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { extname, join, relative, sep } from "node:path";
 import type { PartChange, Schedule, SiteView } from "@hewr/contracts";
 import { Effect } from "effect";
-import { bindingOf, compareSteps, readSteps, RUNTIME, type Step, TIMER } from "../runtime/server.mjs";
+import { bindingOf, compareSteps, KEPT, readSteps, RUNTIME, type Step, TIMER } from "../runtime/server.mjs";
 import { standIn } from "../runtime/standin.mjs";
 import * as cloudflare from "./cloudflare.ts";
 import { appLock } from "./copies.ts";
@@ -30,6 +30,25 @@ type Connection = cloudflare.Connection;
 export const nameFor = (project: Target) => project.id.replaceAll("-", "").slice(0, 12);
 /** Everything an app has in the account, by the part's id. */
 export type Cloud = Map<string, string>;
+
+/**
+ * What it takes to become the owner of an app online. Made from the part of its id that never leaves this computer, so there is nothing to keep.
+ * Worth nothing once there is an owner.
+ */
+const ownerCode = (project: Target) => createHash("sha256").update(`owner ${project.id}`).digest("hex").slice(0, 32);
+const owned = new Set<string>();
+/** The link to become the owner with, while there is none. Only for apps with the sign-in of the starter. */
+export const ownerLink = Effect.fnUntraced(function* (project: Target, url: string) {
+  const server = join(project.path, "server/index.ts");
+  if (owned.has(project.id) || !existsSync(server) || !readFileSync(server, "utf8").includes("./sign-in")) return null;
+  const needed = yield* Effect.promise((signal) =>
+    fetch(`${cloudflare.reach(url)}/api/open/setup`, { signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]) })
+      .then(async (answer) => ((await answer.json()) as { needed?: unknown }).needed)
+      .catch(() => null),
+  );
+  if (needed === false) owned.add(project.id);
+  return needed === true ? `${url}/#owner=${ownerCode(project)}` : null;
+});
 
 const folder = (project: Target) => join(dataDir, "parts", project.id);
 const tagOf = (project: Target) => `hewr-${nameFor(project)}`;
@@ -67,7 +86,7 @@ export const view = Effect.fnUntraced(function* (project: Target, online: Online
   const record = recorded(project);
   if (!record && !online) return null;
   const { url = null, at = null, steady = true } = record ?? {};
-  const site = (state: SiteView["state"]): SiteView => ({ url, at, state, steady });
+  const site = (state: SiteView["state"]): SiteView => ({ url, at, state, steady, owner: null });
   if (online === undefined) return record?.offline ? null : site("unknown");
   if (!online) return record?.sha ? site("missing") : null; // Without a version it never got there.
   // The note is written last, so if it disagrees, publishing was cut off partway. Publishing again puts that right.
@@ -254,18 +273,18 @@ const filesIn = Effect.fnUntraced(function* (root: string) {
 const NO_ROOM = "Your app is online, but it can’t do things by itself yet. A free Cloudflare account has room for five apps that do. Take another one offline or choose Cloudflare’s paid plan, then update this one again.";
 const slug = (name: string) => name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-+|-+$/g, "") || "app";
 
-type Put = { connection: Connection; app: string; tag: string; script: string; cloud: Cloud; services: keeper.Overview["services"] };
+type Put = { connection: Connection; app: string; owner: string; tag: string; script: string; cloud: Cloud; services: keeper.Overview["services"] };
 /** Puts a build live, with everything it uses. `jwt` is for its files, which are at Cloudflare by now. */
-const put = Effect.fnUntraced(function* ({ connection, app, tag, script, cloud, services }: Put, from: string, ready: Ready, jwt: string) {
+const put = Effect.fnUntraced(function* ({ connection, app, owner, tag, script, cloud, services }: Put, from: string, ready: Ready, jwt: string) {
   const handlers = yield* cloudflare.putScript(
     connection,
     script,
     {
       compatibility_date: RUNTIME.date,
       compatibility_flags: RUNTIME.flags,
-      assets: { jwt, config: { not_found_handling: "single-page-application", run_worker_first: ["/api/*"] } },
+      assets: { jwt, config: { not_found_handling: "single-page-application", run_worker_first: ["/api/*"], _headers: `/${KEPT}/*\n  Cache-Control: public, max-age=31536000, immutable\n` } },
       bindings: [
-        { type: "json", name: "HEWR", json: { version: ready.sha, actions: ready.actions, zone: Intl.DateTimeFormat().resolvedOptions().timeZone, databases: Object.fromEntries(ready.uses.filter((id) => kindOf(id) === "database").map((id) => [bindingOf(keyOf(id)), keyOf(id)])) } },
+        { type: "json", name: "HEWR", json: { version: ready.sha, owner, actions: ready.actions, zone: Intl.DateTimeFormat().resolvedOptions().timeZone, databases: Object.fromEntries(ready.uses.filter((id) => kindOf(id) === "database").map((id) => [bindingOf(keyOf(id)), keyOf(id)])) } },
         // Which app it is goes along here, where the app's own code can't change it.
         { type: "service", name: "KEEPER", service: keeper.NAME, entrypoint: "App", props: { app } },
         ...services.flatMap(({ names, open }) => [...names.map((name) => [name, standIn(name)]), ...Object.entries(open)].map(([name, text]) => ({ type: "secret_text", name, text }))),
@@ -308,6 +327,26 @@ const keepLive = (project: Target, ready: Ready) => {
     rmSync(output(project), { recursive: true, force: true }); // Windows, when something is reading it. Then there is nothing to go back to.
   }
 };
+/**
+ * What pages that are open now may still ask for goes along for a month after it was replaced (`kept.json`). Otherwise they would get the main page
+ * in its place, and browsers would keep that. Done once for each build.
+ */
+const keepOld = (project: Target) => {
+  const [from, to] = [live(project), output(project)].map((root) => join(root, "site", KEPT)) as [string, string];
+  const noted = join(output(project), "kept.json");
+  if (!existsSync(from) || existsSync(noted)) return;
+  const before = join(live(project), "kept.json");
+  const since: { [file: string]: number } = existsSync(before) ? JSON.parse(readFileSync(before, "utf8")) : {};
+  const kept: typeof since = {};
+  mkdirSync(to, { recursive: true });
+  for (const file of readdirSync(from)) {
+    const at = since[file] ?? Date.now();
+    if (existsSync(join(to, file)) || at < Date.now() - 30 * 86_400_000) continue;
+    copyFileSync(join(from, file), join(to, file));
+    kept[file] = at;
+  }
+  writeFileSync(noted, JSON.stringify(kept));
+};
 const readLive = (project: Target, sha: string | null): Ready | null => {
   try {
     const ready = JSON.parse(readFileSync(join(live(project), "ready.json"), "utf8")) as Ready;
@@ -344,7 +383,8 @@ export const release = Effect.fnUntraced(function* (project: Target, connection:
   const app = nameFor(project);
   yield* keeper.ensure(connection);
   const { services } = yield* keeper.talk<keeper.Overview>(connection, app, null, "overview");
-  const here: Put = { connection, app, tag, script, cloud, services };
+  const here: Put = { connection, app, owner: ownerCode(project), tag, script, cloud, services };
+  keepOld(project);
   const jwt = yield* cloudflare.sendFiles(connection, script, yield* filesIn(join(output(project), "site")));
   // People kept saving since it was tried and read.
   for (const step of ready.steps) if (before.has(step.id) && isCareful(step.pending)) yield* tryOut(project, connection, step);

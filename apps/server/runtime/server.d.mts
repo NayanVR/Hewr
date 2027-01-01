@@ -1,4 +1,5 @@
 export type Step = { name: string; sql: string; hash: string };
+export const KEPT: string;
 export const RUNTIME: { date: string; flags: string[] };
 export const hasServer: (root: string) => boolean;
 export const bindingOf: (key: string) => string;

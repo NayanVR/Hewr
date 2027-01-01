@@ -187,6 +187,14 @@ function Website({ view, work }: { view: PartsView; work: Work }) {
             </p>
           )}
           {there && !site.steady && <p className="text-muted-foreground">A new link can take a few minutes to open.</p>}
+          {site?.owner && (
+            <p className="mt-1">
+              It has no owner yet.{" "}
+              <a className="font-medium underline underline-offset-4" href={site.owner} target="_blank" rel="noreferrer">
+                Choose your name and password
+              </a>
+            </p>
+          )}
         </div>
         {free && site?.state !== "current" && <Button onClick={() => prepare(false)}>{there ? "Update it…" : "Put it online…"}</Button>}
         {free && (
