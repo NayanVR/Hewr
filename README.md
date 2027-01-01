@@ -24,7 +24,7 @@ Apps are saved in `~/Hewr`, Hewr's own state in `~/.hewr`. Set `HEWR_PROJECTS_DI
 This is what is built. Where it goes next, and why: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ```
-apps/desktop    Electron: a window, and the server as a child process. Nothing else.
+apps/desktop    Electron: a window, the server as a child process, and the camera (`camera.ts`) that shows the AI its work. Nothing else.
 apps/web        React UI. Talks only to the server, so a browser or a phone can run it too.
 apps/server     Node. Runs the AI tools, the previews, git and SQLite.
   runtime/      Runs inside the user's project: Vite plus the bridge to the preview.
@@ -125,6 +125,10 @@ rules of today: Claude with `--system-prompt-snapshot off`, Codex with `addition
 something changed. Without that, an older chat never hears about what Hewr learned since, or what the person changed in Settings.
 A service that costs money is the person's decision: the card and the message both say what it costs, with an example, what it takes,
 and what is free instead. The words for services Hewr knows come from `GUIDES` for both.
+
+Taste ("How it looks") and keeping code small ("How it is written") are in there too, in every chat, instead of skills people would have to find and switch
+on. They are our own short version of what the taste-skill and ponytail skills teach. Claude gets all of it in a file
+(`--append-system-prompt-file`) that is gone after the message: Windows refuses a command over 32,767 characters.
 
 ## The Keeper
 
@@ -307,6 +311,13 @@ Whichever AI did it, and before it joins the app (`improve` in `chats.ts`). A me
   - *The database* (`runtime/queries.mjs`): it reads the questions from the server's code and asks SQLite how it would answer them, in an empty database made with
     the app's own steps. It finds what can't work, or reads a whole table to find a few rows. A question put together from pieces isn't seen.
   - *The weight*: what a browser gets before the first screen, 120 kB at most.
+
+- **The AI sees what it made** (`look.ts`, and `camera.ts` in the desktop app). When at least 25 lines of what people see are new, Hewr opens the app in a window nobody sees and
+  gives the AI two pictures, phone and computer, once per message. Never of the person's preview: the app runs once more with nothing saved and no keys, Hewr fills in the
+  form for becoming the owner if there is one, and all of it is thrown away. Claude opens the pictures with its Read tool, Codex gets them with the message.
+  If making it nicer fails, or the plan runs out halfway, the work goes back to how it was when nothing was wrong (`good`), and joins. Only the first
+  screen is seen, lists from the server are empty, and without the desktop app there are no pictures.
+  Taking both: 1.6 s for a small app with a server, of which the browser is 1.3 (2027-01-01); longer the first time, when Vite prepares the packages. Then the AI's own look, and what that uses of the plan.
 
 Measured with 50,000 orders in the Keeper, on this computer (2026-12-31): one customer's 20 orders read 50,020 rows without an index and 21 with one; the latest
 50 orders 100,000 and 50. A free account may read 5 million rows a day. Each index adds one written row to every order saved. A small shop's first visit, as on a phone with

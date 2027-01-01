@@ -77,6 +77,7 @@ test("the real Codex builds, remembers, and cannot leave the app", { skip: !find
     [{ text: "All done." }],
     [{ text: "I remember." }],
     [{ text: "I heard." }],
+    [{ text: "I see." }],
     { status: 429, error: { type: "usage_limit_reached", message: "The usage limit has been reached", resets_at: 2_000_000_000 } },
   ]);
   t.after(openai.close);
@@ -85,9 +86,9 @@ test("the real Codex builds, remembers, and cannot leave the app", { skip: !find
     `model_provider = "fake"\n[model_providers.fake]\nname = "fake"\nbase_url = "${openai.url}"\nwire_api = "responses"\nrequires_openai_auth = false\n[mcp_servers.mine]\ncommand = "should-not-start"\n`,
   );
   if (process.platform === "win32") await Effect.runPromise(guard);
-  const talk = async (session: string | null, prompt: string, wishes = "WRITE-IN-GUJARATI") => {
+  const talk = async (session: string | null, prompt: string, wishes = "WRITE-IN-GUJARATI", pictures: string[] = []) => {
     const events: AgentEvent[] = [];
-    await Effect.runPromise(Stream.runForEach(run({ cwd, session, prompt, model: "gpt-6-luna", wishes }), (event) => Effect.sync(() => events.push(event))));
+    await Effect.runPromise(Stream.runForEach(run({ cwd, session, prompt, model: "gpt-6-luna", wishes, pictures }), (event) => Effect.sync(() => events.push(event))));
     return events;
   };
   const events = await talk(null, "make a shop");
@@ -114,6 +115,11 @@ test("the real Codex builds, remembers, and cannot leave the app", { skip: !find
   await talk(session.t === "session" ? session.id : null, "blue", "WRITE-IN-HINDI");
   assert.match(JSON.stringify(openai.requests.at(-1)), /bigger[^]*WRITE-IN-HINDI[^]*blue/, "a chat that goes on hears what changed");
   assert.equal(rules(), 2);
+
+  // One dot, as a PNG: Codex looks inside before it sends a picture on.
+  writeFileSync(join(cwd, "look.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
+  await talk(null, "look", "", ["look.png"]);
+  assert.match(JSON.stringify(openai.requests.at(-1)), /"input_image"[^}]*data:image/);
 
   const limited = (await talk(null, "more")).at(-1)!;
   assert.equal(limited.t === "end" && limited.problem?.code, "limit", JSON.stringify(limited));

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Effect } from "effect";
-import { chats, connect, copyOf, follow, git, home, newProject, readIn, run, sessions } from "./harness.ts";
+import { chats, connect, copyOf, follow, git, home, newProject, projects, readIn, run, sessions } from "./harness.ts";
 
 /** Two chats with their windows, as if someone looks at both. */
 async function twoChats(files?: Record<string, string>) {
@@ -255,5 +255,38 @@ test("a question from the AI becomes a form in the chat, and never part of the a
   assert.doesNotMatch(readIn(path, "c.txt"), /WhatsApp/);
   assert.equal(asked().length, 1);
   assert.equal(existsSync(join(path, "hewr-ask.json")), false);
+  await window.close();
+});
+
+test("the AI sees what it made, once, and making it nicer never costs the work itself", async () => {
+  const { setCamera } = await import("./look.ts");
+  const seenAt: string[] = [];
+  setCamera(async (url) => (seenAt.push(url), [{ name: "phone", data: Buffer.from("A PICTURE").toString("base64") }]));
+  const screen = `one\n${"line\n".repeat(30)}file:src/App.tsx`;
+  const pkg = JSON.stringify({ dependencies: { vite: "link:./fake-vite" }, scripts: { check: "node check.cjs" } });
+  const window = await connect();
+  const ask = async (files: Record<string, string>, text = screen) => {
+    const app = await newProject({ "package.json": pkg, "check.cjs": "", "src/App.tsx": "", ...files });
+    const seen = follow(window, app.id, app.chat);
+    await run(window.api["chat.send"]({ chat: app.chat, text }));
+    await seen.until("it joined", () => !seen.isRunning() && seen.kinds().includes("version"));
+    assert.ok(!seen.kinds().includes("failed"));
+    return { ...app, looks: seen.events.filter((event) => event.t === "item" && event.item.kind === "step" && event.item.label === "Looking at how it turned out" && event.item.state === "done").length };
+  };
+  const mended = await ask({});
+  assert.match(readIn(mended.path, "seen.txt"), /^A PICTURE[^]*on a phone and on a computer/);
+  assert.deepEqual([mended.looks, seenAt.length], [1, 1]);
+  assert.notEqual(seenAt[0], `http://127.0.0.1:${projects.get(mended.id)!.port}`, "never the preview the person uses");
+
+  // Good as it was: nothing more to check.
+  assert.ok(!existsSync(join((await ask({ content: "" })).path, "seen.txt")));
+  // What it changed after looking doesn't work, and it can't mend that. The person gets what did work.
+  const broke = await ask({ "check.cjs": 'process.exit(require("fs").existsSync("seen.txt") ? 1 : 0)' });
+  assert.match(readIn(broke.path, "src/App.tsx"), /^one/);
+  assert.ok(!existsSync(join(broke.path, "seen.txt")) && !existsSync(join(broke.path, "fixed.txt")));
+  // A small change goes without, and a camera that fails keeps nothing out.
+  assert.equal((await ask({}, "two file:src/App.tsx")).looks, 0);
+  setCamera(() => Promise.reject(new Error("no window")));
+  assert.ok(!existsSync(join((await ask({})).path, "seen.txt")));
   await window.close();
 });

@@ -14,6 +14,8 @@ export type Run = {
   model: string | null;
   /** What the person always wants, on top of our own rules. */
   wishes: string;
+  /** Pictures to look at with it: files, seen from `cwd`. */
+  pictures?: string[];
 };
 
 /**

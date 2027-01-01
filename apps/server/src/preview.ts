@@ -61,7 +61,7 @@ export const installPackages = Effect.fnUntraced(function* (cwd: string) {
   if (code !== 0) return yield* new PreviewFailed({ message: out.trim().slice(-1_500) });
 });
 
-const portFree = (port: number) =>
+export const portFree = (port: number) =>
   new Promise<boolean>((resolve) => {
     const probe = createServer().once("error", () => resolve(false));
     probe.listen(port, "127.0.0.1", () => probe.close(() => resolve(true)));

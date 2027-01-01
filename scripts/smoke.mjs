@@ -13,8 +13,10 @@ const win = process.platform === "win32";
 const home = realpathSync.native(mkdtempSync(join(win ? homedir() : tmpdir(), "hewr-smoke-")));
 const env = { ...process.env, HEWR_DATA_DIR: join(home, "data"), HEWR_PROJECTS_DIR: join(home, "apps"), CODEX_HOME: join(home, "codex"), CLAUDE_CONFIG_DIR: join(home, "claude") };
 for (const dir of [env.CODEX_HOME, env.CLAUDE_CONFIG_DIR]) mkdirSync(dir);
+// Long enough for Hewr to have the AI look at a picture of it.
+const lines = "\n+// A line.".repeat(30);
 const openai = await fakeOpenAI([
-  [{ text: "Making it now." }, { patch: "*** Begin Patch\n*** Add File: src/words.ts\n+export const words = 'SMOKE-WORDS';\n*** End Patch" }],
+  [{ text: "Making it now." }, { patch: "*** Begin Patch\n*** Add File: src/words.ts\n+export const words = 'SMOKE-WORDS';" + lines + "\n*** End Patch" }],
   [{ cmd: "pnpm add clsx", escalate: true }],
   [{ cmd: "pnpm run check" }],
   [{ text: "Your app is ready." }],
@@ -94,6 +96,8 @@ try {
   if (!read("src/words.ts").includes("SMOKE-WORDS")) throw new Error("The file is not in the app");
   if (!read("package.json").includes("clsx")) throw new Error("The package was not added");
   console.log("✓ the file and the package are in the app");
+  if (JSON.stringify(openai.requests.at(-1)).split("data:image/").length !== 3) throw new Error("Codex did not get the two pictures of the app");
+  console.log("✓ Codex saw the app, on a phone and on a computer");
 } catch (error) {
   failed = error;
   console.log(`✗ ${error.message}\n--- on screen\n${await js("document.body?.innerText").catch(() => "")}\n--- the app said\n${log.slice(-4_000)}`);

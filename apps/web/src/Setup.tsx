@@ -1,6 +1,7 @@
 import { PROVIDERS, type ProviderStatus, type Settings, type SetupStatus } from "@hewr/contracts";
 import { Check } from "lucide-react";
 import { useEffect, useState } from "react";
+import { version } from "../../desktop/package.json";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
@@ -42,6 +43,7 @@ function Steps() {
         ))}
       </ul>
       {ready && <AllApps />}
+      <p className="selectable mt-8 text-muted-foreground">Hewr {version}</p>
     </>
   );
 }

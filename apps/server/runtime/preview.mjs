@@ -7,7 +7,8 @@ import { localServer } from "./local.mjs";
 import { hasServer, loadVite } from "./server.mjs";
 
 const root = process.cwd();
-const [, , port, data, keys] = process.argv;
+// `apart`: only for a picture, maybe while the person has the same folder on screen. Two that share Vite's folder would pull packages from under each other.
+const [, , port, data, keys, apart] = process.argv;
 const vite = await loadVite(root);
 
 // Prepared up front. Found later, a package makes Vite rebuild React mid-session, and the app crashes until it reloads.
@@ -31,6 +32,7 @@ let local = null;
 const ID = "/@hewr/bridge";
 const server = await vite.createServer({
   root,
+  ...(apart && { cacheDir: "node_modules/.vite-look" }),
   logLevel: "error",
   clearScreen: false,
   optimizeDeps: { include },

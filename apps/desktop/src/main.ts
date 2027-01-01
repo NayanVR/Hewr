@@ -38,8 +38,11 @@ function startServer() {
     server = child;
     // Over the private channel: environment variables and arguments are visible to other processes.
     child.send({ token });
-    child.once("message", (message) => {
-      resolve({ url: `ws://127.0.0.1:${(message as { port: number }).port}`, token });
+    child.on("message", async (message: { port: number } | { look: string; url: string }) => {
+      if ("port" in message) return resolve({ url: `ws://127.0.0.1:${message.port}`, token });
+      // Loaded late, like the updater: opening Hewr comes first.
+      const pictures = await import("./camera.ts").then(({ photograph }) => photograph(message.url)).catch((error) => void console.error("No picture:", error));
+      if (child.connected) child.send({ look: message.look, pictures });
     });
     child.once("exit", (code) => {
       if (quitting) return;
@@ -98,6 +101,8 @@ const openOutside = (url: string) => {
   if (/^https?:\/\//.test(url)) void shell.openExternal(url);
 };
 
+/** Hewr's own window. There may be another that nobody sees, which takes a picture of an app. */
+let main: BrowserWindow | null = null;
 function createWindow() {
   const dark = nativeTheme.shouldUseDarkColors;
   const window = new BrowserWindow({
@@ -113,6 +118,11 @@ function createWindow() {
       ? {}
       : { titleBarOverlay: { color: "#00000000", symbolColor: dark ? "#f2f2f2" : "#141414", height: 47 } }),
     webPreferences: { preload: join(here, "../preload/preload.cjs"), sandbox: true, contextIsolation: true, spellcheck: true },
+  });
+  main = window;
+  window.once("closed", () => {
+    main = null;
+    if (process.platform !== "darwin") app.quit();
   });
   window.once("ready-to-show", () => window.show());
   window.on("close", () => writeFileSync(boundsFile(), JSON.stringify(window.getNormalBounds())));
@@ -149,13 +159,10 @@ async function serveRenderer(request: Request) {
 }
 
 app.on("second-instance", () => {
-  const [window] = BrowserWindow.getAllWindows();
-  if (window?.isMinimized()) window.restore();
-  window?.focus();
+  if (main?.isMinimized()) main.restore();
+  main?.focus();
 });
-app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") app.quit();
-});
+app.on("window-all-closed", () => {}); // Decided when Hewr's own window closes.
 app.on("before-quit", () => {
   quitting = true;
   // Not kill(): on Windows that ends the server before it can end what it started, and those files must be free for an update.
@@ -169,6 +176,6 @@ void app.whenReady().then(() => {
   createWindow();
   setTimeout(keepUpdated, 10_000); // Opening comes first.
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (!main) createWindow();
   });
 });
