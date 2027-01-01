@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -133,6 +134,15 @@ export const run = (options: Run): Stream.Stream<AgentEvent> =>
       };
       const bin = findCommand("claude");
       if (!bin) return end({ t: "end", problem: { code: "signed-out", text: "" } });
+      // In a file: Windows refuses a long command, and other programs can see what a command says.
+      const rules = yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const file = join(dataDir, `rules-${randomUUID()}.md`);
+          writeFileSync(file, [VOICE, HANDS, options.wishes].filter(Boolean).join("\n\n"), { mode: 0o600 });
+          return file;
+        }),
+        (file) => Effect.sync(() => rmSync(file, { force: true })),
+      );
       const args = [
         "-p",
         "--output-format", "stream-json",
@@ -147,7 +157,7 @@ export const run = (options: Run): Stream.Stream<AgentEvent> =>
         "--setting-sources", "project",
         "--strict-mcp-config",
         "--disable-slash-commands",
-        "--append-system-prompt", [VOICE, HANDS, options.wishes].filter(Boolean).join("\n\n"),
+        "--append-system-prompt-file", rules,
         ...(options.model ? ["--model", options.model] : []),
         ...(options.session ? ["--resume", options.session, ...(yield* freshRules(bin))] : []),
       ];
@@ -157,7 +167,8 @@ export const run = (options: Run): Stream.Stream<AgentEvent> =>
       );
       let stderr = "";
       child.stdin?.on("error", () => {});
-      child.stdin?.end(options.prompt);
+      const { pictures = [] } = options;
+      child.stdin?.end(pictures.length ? `${options.prompt}\n\nLook at these pictures first, with Read:\n${pictures.map((file) => `- ${file}`).join("\n")}` : options.prompt);
       child.stderr?.on("data", (chunk: Buffer) => {
         stderr = (stderr + chunk).slice(-2_000);
       });

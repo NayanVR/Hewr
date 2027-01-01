@@ -46,6 +46,7 @@ export function describe(tool: string, input: Record<string, unknown>, cwd: stri
     case "Edit":
       return step("change", path ? `Changing the ${friendlyName(path)}` : "Making a change");
     case "Read":
+      if (/\.(jpe?g|png|webp|gif)$/i.test(path)) return step("read", "Looking at a picture");
       return step("read", path ? `Reading the ${friendlyName(path)}` : "Reading your app");
     case "Glob":
     case "Grep":

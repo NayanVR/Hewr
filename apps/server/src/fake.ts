@@ -64,12 +64,16 @@ if (prompt.includes("conflict markers")) {
   for (const [, clash] of prompt.matchAll(/^- (.+)$/gm))
     if (!existsSync("stubborn")) writeFileSync(clash, readFileSync(clash, "utf8").replace(/^(<{7}|={7}|>{7}).*\\n/gm, ""));
 } else if (/do not work together|does not pass its check/.test(prompt)) writeFileSync("fixed.txt", "");
-else if (prompt.includes("Hewr looked at it before")) writeFileSync("server/told.txt", prompt);
+else if (prompt.includes("With this come pictures")) {
+  const [picture] = /node_modules\\/\\.hewr-look\\/\\S+/.exec(prompt);
+  if (!existsSync("content")) writeFileSync("seen.txt", readFileSync(picture, "utf8") + prompt);
+} else if (prompt.includes("Hewr looked at it before")) writeFileSync("server/told.txt", prompt);
 else {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, prompt);
 }
 writeFileSync("node_modules/claude-args.json", JSON.stringify(process.argv)); // Where git does not look.
+writeFileSync("node_modules/claude-rules.md", readFileSync(process.argv[process.argv.indexOf("--append-system-prompt-file") + 1]));
 if (slow) {
   setInterval(() => {}, 1000);
 } else {

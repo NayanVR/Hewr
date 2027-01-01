@@ -385,7 +385,7 @@ export const run = (options: Run): Stream.Stream<AgentEvent> =>
         offer({ t: "session", id: thread });
         yield* ask("turn/start", {
           threadId: thread,
-          input: [{ type: "text", text: options.prompt, text_elements: [] }],
+          input: [{ type: "text", text: options.prompt, text_elements: [] }, ...(options.pictures ?? []).map((file) => ({ type: "localImage", path: join(options.cwd, file) }))],
           // Given here and not when the chat is opened: Codex keeps what a chat began with, and an older one would never hear what
           // changed since. This way it compares, and is told again only when something did.
           additionalContext: { hewr: { kind: "application", value: [VOICE, HANDS, options.wishes].filter(Boolean).join("\n\n") } },

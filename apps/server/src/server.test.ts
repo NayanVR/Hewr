@@ -221,11 +221,14 @@ test("settings reach Claude, and an app's own come first", async () => {
     await seen.until("the version", () => seen.kinds().filter((kind) => kind === "version").length > before && !seen.isRunning());
     const args: string[] = JSON.parse(readFileSync(join(copy, "node_modules/claude-args.json"), "utf8"));
     const after = (flag: string) => (args.includes(flag) ? args[args.indexOf(flag) + 1]! : null);
-    return { model: after("--model"), prompt: after("--append-system-prompt")!, snapshot: after("--system-prompt-snapshot") };
+    return { model: after("--model"), prompt: readIn(copy, "node_modules/claude-rules.md"), snapshot: after("--system-prompt-snapshot") };
   };
   const plain = await argsFor("one");
   assert.equal(plain.model, null);
   assert.doesNotMatch(plain.prompt, /this person wants/);
+  assert.match(plain.prompt, /the builder inside Hewr/);
+  assert.ok(readIn(copy, "node_modules/claude-args.json").length < 4_000, "a long command does not start on Windows");
+  assert.deepEqual(readdirSync(join(home, "data")).filter((name) => name.startsWith("rules-")), []);
 
   await run(window.api["settings.update"]({ instructions: "Write in Gujarati", model: "claude:haiku" }));
   assert.equal((await argsFor("two")).model, "haiku");

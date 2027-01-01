@@ -118,6 +118,16 @@ export const hasWork = Effect.fnUntraced(function* (cwd: string, main: string) {
   return (yield* must(cwd, "diff", "--cached", "--name-only", yield* must(cwd, "merge-base", "HEAD", main), "--", ".", `:(exclude)${LOCKFILE}`)) !== "";
 });
 
+/** How many lines of what people see are new in this copy. */
+export const newOnScreen = Effect.fnUntraced(function* (cwd: string, main: string) {
+  yield* must(cwd, "add", "-A");
+  const out = yield* must(cwd, "diff", "--cached", "--numstat", yield* must(cwd, "merge-base", "HEAD", main), "--", "src", "index.html");
+  return out.split("\n").reduce((sum, line) => sum + (Number.parseInt(line, 10) || 0), 0);
+});
+/** A name for everything in this copy as it is now. The same files have the same name. */
+export const stateOf = (cwd: string) => Effect.andThen(must(cwd, "add", "-A"), must(cwd, "write-tree"));
+export const putBack = (cwd: string, state: string) => Effect.andThen(must(cwd, "add", "-A"), must(cwd, "read-tree", "-u", "--reset", state));
+
 /** Work that is being put on top of the app is kept here meanwhile, so it can be got back whatever happens. */
 const keptAs = (chat: string) => `refs/hewr/${chat}`;
 export const keep = Effect.fnUntraced(function* (cwd: string, chat: string) {

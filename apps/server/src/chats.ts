@@ -10,6 +10,7 @@ import * as copies from "./copies.ts";
 import { chats, type ChatRow, items, type ProjectRow, projects, sessions, settings } from "./db.ts";
 import * as git from "./git.ts";
 import { emit, post, update } from "./hub.ts";
+import { canLook, lookAt } from "./look.ts";
 import { nameFrom } from "./name.ts";
 import { connectionsSince } from "./parts.ts";
 import { closePreview, openPreview, previewFailed, previewGone, previewInstalling, restartPreview, watched } from "./preview.ts";
@@ -224,7 +225,7 @@ the person, in one plain question, which of the two they want.`;
 const broken = (output: string) => `(This is from Hewr, not from the person.) Your work here is done, but the app has also changed meanwhile, and the two do not work together yet.
 Fix it so that both do. This is what \`pnpm run check\` reports:\n${output}`;
 
-const unready = (output: string | null, strangers: string[], advice: string[]) =>
+const unready = (output: string | null, strangers: string[], advice: string[], pictures: string[]) =>
   [
     "(This is from Hewr, not from the person.) Your work here is nearly done. Hewr looked at it before it becomes part of the app.",
     output !== null && `It does not pass its check. Mend that first. This is what \`pnpm run check\` reports:\n${output}`,
@@ -233,37 +234,68 @@ const unready = (output: string | null, strangers: string[], advice: string[]) =
       `This would not work, or get slow:\n${advice.map((one) => `- ${one}`).join("\n")}
 Mend what can't work. For a question to the database that is slow, add an index in a new step in \`server/migrations\`; a step you made for this same message may be
 changed instead. Leave it as it is when that table will always stay small.`,
-    "Change nothing else, run `pnpm run check` again, and say in at most one short sentence, without technical words, that you made the app ready.",
+    pictures.length &&
+      `With this come pictures of how it looks now, on a phone and on a computer. They are of a copy with nothing saved in it, where Hewr became the owner if it asks for one, so
+lists from the server are empty. Only the first screen is on them, and a long one is cut off at the bottom: that is no mistake.
+Look as a strict designer who has to sign this off, with "How it looks" beside you. Mend what you see: things cut off, overlapping, out of line or hard to read, a screen that is
+bare or crowded, a phone screen that is only a squeezed computer screen, and what makes it look like any other app. Keep to what this message was about. If it is good, leave it.`,
+    !output && !strangers.length && !advice.length && "If there is nothing to mend, change nothing, and only say in one short sentence that you looked it over.",
+    "Change nothing else, run `pnpm run check` again if you changed something, and say in at most one short sentence, without technical words, that you made the app ready.",
   ]
     .filter(Boolean)
     .join("\n\n");
 
-/** Runs the app's own check, and shows that it does. */
-const checked = (chat: string, cwd: string) => {
-  if (!copies.hasCheck(cwd)) return Effect.succeed(null);
-  const step = { kind: "step", action: "run", label: "Checking that everything works" } as const;
+/** Something Hewr does itself, shown in the chat while it does. */
+const asStep = <A, E>(chat: string, action: "run" | "read", label: string, work: Effect.Effect<A, E>, isGood: (result: A) => boolean) => {
+  const step = { kind: "step", action, label } as const;
   return Effect.acquireUseRelease(
     Effect.sync(() => ({ item: post(chat, { ...step, state: "running" }), state: "stopped" as "stopped" | "done" | "failed" })),
-    (shown) => copies.check(cwd).pipe(Effect.tap((output) => Effect.sync(() => (shown.state = output === null ? "done" : "failed")))),
+    (shown) => work.pipe(Effect.tap((result) => Effect.sync(() => (shown.state = isGood(result) ? "done" : "failed")))),
     ({ item, state }) => Effect.sync(() => update(chat, { ...step, id: item.id, state })),
   );
 };
+/** Runs the app's own check. */
+const checked = (chat: string, cwd: string) =>
+  copies.hasCheck(cwd) ? asStep(chat, "run", "Checking that everything works", copies.check(cwd), (output) => output === null) : Effect.succeed(null);
+
+/** Another look takes the AI half a minute or so and some of the person's plan, so a small change, like another word or colour, goes without. */
+// ponytail: counts lines, which says little about how much is different on screen. Compare pictures from before and after if it looks too often or too rarely.
+const WORTH_A_LOOK = 25;
+const pictured = Effect.fnUntraced(function* (chat: string, cwd: string, base: string) {
+  if (!canLook() || (yield* git.newOnScreen(cwd, base)) < WORTH_A_LOOK) return [];
+  return yield* asStep(chat, "read", "Looking at how it turned out", lookAt(cwd), () => true);
+});
 
 /**
  * Hewr looks at the work itself before it joins, whichever AI did it. An app that doesn't pass its check, or lets strangers in, goes back twice at most, and then stays out of
- * the app until the person decides. Advice is given once, and never keeps anything out.
+ * the app until the person decides. Advice and pictures are given once, and never keep anything out.
  */
 const improve = (project: ProjectRow, chat: ChatRow, cwd: string, held: Work, base: string) =>
   Effect.gen(function* () {
     if (!(yield* git.hasWork(cwd, base))) return null; // Only a question was answered.
+    let looked = false;
+    /** The work as it was when nothing was wrong with it. Making it nicer may fail, but never costs the person what they had. */
+    let good: string | null = null;
     for (let tries = 0; ; tries++) {
       yield* copies.install(cwd);
       const output = yield* checked(chat.id, cwd);
-      const [strangers, advice] = yield* Effect.all([output === null ? strangersIn(cwd) : Effect.succeed([]), tries ? Effect.succeed([]) : adviceOn(project, cwd)], { concurrency: 2 });
-      if (output === null && !strangers.length && !advice.length) return null;
-      if (tries === 2) return { code: "failed", text: "Hewr checked this, and something in it doesn’t work yet." } satisfies AgentProblem;
-      const problem = yield* converse(project, chats.get(chat.id) ?? chat, cwd, held, unready(output, strangers, advice));
-      if (problem) return problem;
+      const works = output === null;
+      const nothing = Effect.succeed<string[]>([]);
+      const [strangers, advice, pictures] = yield* Effect.all(
+        [works ? strangersIn(cwd) : nothing, tries ? nothing : adviceOn(project, cwd), works && !looked ? pictured(chat.id, cwd, base) : nothing],
+        { concurrency: 3 },
+      );
+      looked ||= works;
+      const fine = works && !strangers.length && !advice.length;
+      if (fine && !pictures.length) return null;
+      if (fine) good = yield* git.stateOf(cwd);
+      const problem =
+        !fine && tries === 2
+          ? ({ code: "failed", text: "Hewr checked this, and something in it doesn’t work yet." } satisfies AgentProblem)
+          : yield* converse(project, chats.get(chat.id) ?? chat, cwd, held, unready(output, strangers, advice, pictures), undefined, pictures);
+      if (problem && good) yield* git.putBack(cwd, good);
+      else if (problem) return problem;
+      if (good && (yield* git.stateOf(cwd)) === good) return null;
     }
   }).pipe(Effect.raceFirst(Deferred.await(held.stop).pipe(Effect.as(STOPPED))));
 
@@ -330,13 +362,13 @@ const combine = Effect.fnUntraced(function* (project: ProjectRow, chat: ChatRow,
 /* ---------- the AI ---------- */
 
 /** Talks to the AI until it is done or the user stops it. Gives back what went wrong, or null. `asked`: the message this answers. */
-const converse = (project: ProjectRow, chat: ChatRow, cwd: string, held: Work, prompt: string, asked = Number.MAX_SAFE_INTEGER) =>
+const converse = (project: ProjectRow, chat: ChatRow, cwd: string, held: Work, prompt: string, asked = Number.MAX_SAFE_INTEGER, pictures: string[] = []) =>
   Effect.gen(function* () {
     takeAsk(cwd); // An old question, from work that was cut off.
     const known = sessions.of(chat.id);
     const choice = yield* providers.choose(chat.model ?? project.model ?? settings.get().model, known[0]?.provider);
     const speakWith = (session: string | null, seen: number) =>
-      speak(project, chat, cwd, choice, session, [recap(chat.id, session, seen, asked), prompt].filter(Boolean).join("\n\n"));
+      speak(project, chat, cwd, choice, session, [recap(chat.id, session, seen, asked), prompt].filter(Boolean).join("\n\n"), pictures);
     const mine = known.find(({ provider }) => provider === choice.provider);
     const problem = yield* speakWith(mine?.session ?? null, mine?.seen ?? 0);
     // They clear out old conversations. Then it starts again, from what was said.
@@ -363,7 +395,7 @@ function recap(chat: string, session: string | null, seen: number, asked: number
 }
 
 /** Runs the agent and keeps the chat up to date. Gives back what went wrong, or null. */
-const speak = Effect.fnUntraced(function* (project: ProjectRow, { id }: ChatRow, cwd: string, { provider, model }: providers.Choice, session: string | null, prompt: string) {
+const speak = Effect.fnUntraced(function* (project: ProjectRow, { id }: ChatRow, cwd: string, { provider, model }: providers.Choice, session: string | null, prompt: string, pictures: string[]) {
   type TextItem = Extract<ChatItem, { kind: "text" }>;
   type StepItem = Extract<ChatItem, { kind: "step" }>;
   const texts = new Map<string, TextItem>();
@@ -417,7 +449,7 @@ const speak = Effect.fnUntraced(function* (project: ProjectRow, { id }: ChatRow,
     }
   };
 
-  yield* providers.run(provider, { cwd, session, prompt, model, wishes: wishesFor(project) }).pipe(
+  yield* providers.run(provider, { cwd, session, prompt, model, wishes: wishesFor(project), pictures }).pipe(
     // Tokens arrive far faster than anyone can see. One batch per tick keeps the socket and the UI quiet.
     Stream.groupedWithin(1_000, "40 millis"),
     Stream.runForEach((events) =>
