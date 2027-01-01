@@ -316,6 +316,10 @@ slow 4G: 0.9 s with 72 kB, and 2.0 s with 166 kB when a chart comes along at onc
 
 New apps use Hono, and have one layout, described with an example in the starter's `CLAUDE.md`; a test runs that very example. `/api/open/` is for anyone and the rest needs signing in.
 **Passwords and sessions are never written by the AI**: `server/sign-in.ts` comes with the starter. Apps from before this have no Hono and stay as they are.
+- **Becoming the owner** takes a code that only the link on the Online page has (`ownerLink` in `site.ts`). It is made from the part of the app's id that never leaves this
+  computer, and goes along as `HEWR.owner`. The preview asks for none. Put online without Hewr, nobody can become the owner until `HEWR_OWNER` is set.
+- **Guessing passwords**: in a quarter of an hour 10 wrong ones from one place for one name, 50 from one place and 100 for one name. Someone with many
+  places to call from can still keep a person from signing in for a while; who is signed in stays so.
 `around.mjs` gets Hono's errors back out, because Hono would answer a bare 500 and nobody would hear why.
 
 ### Files that browsers keep

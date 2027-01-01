@@ -44,10 +44,15 @@ export default new Hono<{ Bindings: Env }>().route("/api/open", open).route("/ap
 CREATE TABLE people (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, password TEXT NOT NULL, role TEXT NOT NULL);
 CREATE TABLE sessions (hash TEXT PRIMARY KEY, person TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE, until INTEGER NOT NULL);
 CREATE INDEX sessions_person ON sessions (person, until);
+CREATE TABLE tries (who TEXT PRIMARY KEY, n INTEGER NOT NULL, until INTEGER NOT NULL);
+CREATE INDEX tries_until ON tries (until);
 ```
 
-- `POST /api/open/setup` with `{name, password}` makes the first owner, once. That and `sign-in` give `{token, person}`: keep the token in the
-  browser and send it as `Authorization: Bearer <token>`. To add someone else, save `await hashPassword(password)` from `sign-in.ts`.
+- `GET /api/open/setup` gives `{needed}`. While it is true, show a form for the owner's name and password in place of signing in, and send `{name, password, code}` to
+  `POST /api/open/setup`, which works once. `code` is what comes after `#owner=` in the address, or `""`: online only the link in Hewr has it. Read it before
+  anything else changes the address, and take it out of the address once it has worked.
+- That and `sign-in` give `{token, person}`: keep the token in the browser and send it as `Authorization: Bearer <token>`. Every refusal has `{error}` to
+  show as it is, also when a password was tried too often (429). To add someone else, save `await hashPassword(password)` from `sign-in.ts`.
 - With set times or a queue: `export default Object.assign(app, { scheduled, queue })`.
 - Let errors be thrown: Hewr notes them for the owner. No `onError`.
 

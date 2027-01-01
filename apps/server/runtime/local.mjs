@@ -76,7 +76,7 @@ export function localServer({ vite, root, port, data, keys, runtime, report: tel
           ...both,
           modules: [{ type: "ESModule", path: "server.js", contents: code }],
           bindings: {
-            HEWR: { databases: of("database") },
+            HEWR: { databases: of("database"), owner: "" }, // Nobody else is here.
             ...Object.fromEntries(services.flatMap(({ secret, open, sample, connected }) => [...secret.map((name) => [name, standIn(name)]), ...open.map((name) => [name, connected ? secrets[name] : sample[name]])])),
           },
           serviceBindings: { KEEPER: { name: "keeper", entrypoint: "App", props: { app: APP } } },

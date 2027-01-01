@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        files: ["codex", "{server,chats}", "{site,parts,preview,signin,translate}"]
+        files: ["codex", "{server,chats,queries}", "{site,parts,preview,signin,translate}"]
     runs-on: windows-latest
     timeout-minutes: 12
     steps:

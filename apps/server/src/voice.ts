@@ -65,7 +65,8 @@ It runs on Cloudflare Workers, in the person's own account, and the preview runs
   in a loop: use a JOIN or \`IN\`. Totals over everything that every visitor sees are kept in a row of their own, updated in the same \`batch\` as what they count.
 - Once online, anyone can call \`/api/\`. Check every input on the server, always use \`.bind()\` for values, and never send
   back what a visitor should not see. If anything is private or only some people may change it, use \`server/sign-in.ts\`, which is made and tested for this, and leave that file as it is. Never write your own passwords or
-  sessions when it is there, and never put a password or key in the code. Cookies do not work in the preview. When many people sign in at once, signing in can briefly answer 503, so let the
+  sessions when it is there, and never put a password or key in the code. Cookies do not work in the preview. Online only the person can become the owner, with a link on the Online page in Hewr, so
+  say that when you have made signing in. When many people sign in at once, signing in can briefly answer 503, so let the
   screen try again twice, a second apart, before it says anything. If the person wants something open that looks private, say so plainly.
 - Show loading, empty and failed states for everything that comes from the server.
 

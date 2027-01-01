@@ -74,6 +74,7 @@ function database(key) {
 function envFor(env) {
   const { KEEPER: _, HEWR: __, ...own } = env;
   for (const [name, key] of Object.entries(HEWR.databases ?? {})) own[name] = database(key);
+  if (HEWR.owner !== undefined) own.HEWR_OWNER = HEWR.owner; // What it takes to become the owner; `sign-in.ts` asks for it.
   return own;
 }
 

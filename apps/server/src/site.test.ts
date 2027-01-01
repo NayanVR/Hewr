@@ -696,7 +696,7 @@ test("an app that doesn't build leaves what is online alone, and cut-off publish
 });
 
 test("the server a new app is told to make: it works as written, and a stranger who is let in is noticed", async () => {
-  const told = readFileSync(new URL("../templates/starter/CLAUDE.md", import.meta.url), "utf8");
+  const told = readFileSync(new URL("../templates/starter/CLAUDE.md", import.meta.url), "utf8").replaceAll("\r\n", "\n"); // As Git has it on Windows.
   const block = (kind: string) => new RegExp(`\\n\`\`\`${kind}\\n([\\s\\S]*?)\`\`\``).exec(told)![1]!;
   const code = block("ts");
   const tables = `${block("sql")}CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, paise INTEGER); CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT); INSERT INTO orders (customer) VALUES ('Asha');`;
@@ -708,14 +708,19 @@ test("the server a new app is told to make: it works as written, and a stranger 
   assert.deepEqual(await run(strangersIn(a.project.path)), []);
 
   await a.publish();
-  const ask = async (path: string, body?: object, token?: string) => {
-    const answer = await fetch(`${fake.url}/live/${a.script()!.id}/api${path}`, { method: body ? "POST" : "GET", headers: token ? { authorization: `Bearer ${token}` } : {}, ...(body && { body: JSON.stringify(body) }) });
+  const ask = async (path: string, body?: object, token?: string, ip = "1.2.3.4") => {
+    const answer = await fetch(`${fake.url}/live/${a.script()!.id}/api${path}`, { method: body ? "POST" : "GET", headers: { "cf-connecting-ip": ip, ...(token && { authorization: `Bearer ${token}` }) }, ...(body && { body: JSON.stringify(body) }) });
     return [answer.status, await answer.json().catch(() => null)] as [number, any];
   };
   const owner = { name: "Priya", password: "correct horse" };
   assert.deepEqual(await ask("/open/menu"), [200, []]);
   assert.deepEqual(await ask("/open/setup"), [200, { needed: true }]);
   assert.equal((await ask("/open/sign-in", owner))[0], 401);
+  // Only with the link from Hewr, and only until there is an owner.
+  const link = async () => (await run(parts.status(a.project))).site!.owner;
+  const linked = /^https:.*\/#owner=(\w{32})$/.exec((await link())!)![1]!;
+  for (const code of [undefined, "", "0".repeat(32)]) assert.equal((await ask("/open/setup", { ...owner, code }))[0], 403);
+  Object.assign(owner, { code: linked });
   assert.equal((await ask("/open/setup", { ...owner, password: "short" }))[0], 400);
   // Two at once: there is one owner.
   const both = await Promise.all([ask("/open/setup", owner), ask("/open/setup", { ...owner, name: "Someone else" })]);
@@ -730,6 +735,19 @@ test("the server a new app is told to make: it works as written, and a stranger 
   assert.deepEqual(await ask("/open/sign-out", {}, token), [200, { ok: true }]);
   assert.equal((await ask("/orders", undefined, token))[0], 401);
   assert.equal((await ask("/open/broken"))[0], 500);
+
+  assert.equal(await link(), null);
+
+  // Guessing: also many at once, and no name or place is told apart. Nobody else is kept out, and the right password costs nothing.
+  const signIn = async (name: string, password: string, ip: string) => (await ask("/open/sign-in", { name, password }, undefined, ip))[0];
+  for (let n = 0; n < 11; n++) assert.equal(await signIn(person.name, owner.password, "9.9.9.9"), 200);
+  const tries = await Promise.all([...Array(14)].map((_, n) => signIn(person.name, `wrong horse ${n}`, `2001:db8:1:2:${n}::1`)));
+  assert.equal(tries.filter((status) => status === 401).length, 10);
+  assert.equal(tries.filter((status) => status === 429).length, 4);
+  assert.equal(await signIn(person.name.toUpperCase(), owner.password, "2001:db8:1:2::7"), 429);
+  assert.equal(await signIn(person.name, owner.password, "2001:db8:1:3::7"), 200);
+  const names = await Promise.all([...Array(52)].map((_, n) => signIn(`Nobody ${n}`, "wrong horse", "7.7.7.7")));
+  assert.equal(names.filter((status) => status === 429).length, 2);
 
   // Signed in is not enough where it is only for the owner.
   await a.change("Staff", { "server/index.ts": code.replace('only("owner")', 'only("boss")') });
