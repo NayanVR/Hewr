@@ -10,15 +10,16 @@ import * as copies from "./copies.ts";
 import { chats, type ChatRow, items, type ProjectRow, projects, sessions, settings } from "./db.ts";
 import * as git from "./git.ts";
 import { emit, post, update } from "./hub.ts";
-import { canLook, lookAt } from "./look.ts";
+import { canLook, type Look, lookAt, NOTHING } from "./look.ts";
 import { nameFrom } from "./name.ts";
 import { connectionsSince } from "./parts.ts";
 import { closePreview, openPreview, previewFailed, previewGone, previewInstalling, restartPreview, watched } from "./preview.ts";
 import * as providers from "./providers.ts";
+import { takeTour, type Tour, toTour } from "./tour.ts";
 import type { AgentEvent } from "./translate.ts";
 
-/** `stop`: the user asked to stop. `ended`: the chat is free again. `atWork`: its copy is the AI's now. `ask`: what the AI wants to know. */
-type Work = { stop: Deferred.Deferred<void>; ended: Deferred.Deferred<void>; atWork: boolean; ask: Ask | null };
+/** `stop`: the user asked to stop. `ended`: the chat is free again. `atWork`: its copy is the AI's now. `ask`: what the AI wants to know. `tour`: what it wants to see. */
+type Work = { stop: Deferred.Deferred<void>; ended: Deferred.Deferred<void>; atWork: boolean; ask: Ask | null; tour: Tour | null };
 /** Chats with work in progress. One message at a time in each; any number of chats at once. */
 const busy = new Map<string, Work>();
 export const isRunning = (chat: string) => busy.has(chat);
@@ -40,7 +41,7 @@ export const announce = (id: string) => {
 const holding = <A, E>(project: ProjectRow, chat: string, work: (held: Work) => Effect.Effect<A, E>) =>
   Effect.acquireUseRelease(
     Effect.sync(() => {
-      const held: Work = { stop: Deferred.makeUnsafe(), ended: Deferred.makeUnsafe(), atWork: false, ask: null };
+      const held: Work = { stop: Deferred.makeUnsafe(), ended: Deferred.makeUnsafe(), atWork: false, ask: null, tour: null };
       busy.set(chat, held);
       announce(project.id);
       return held;
@@ -225,7 +226,7 @@ the person, in one plain question, which of the two they want.`;
 const broken = (output: string) => `(This is from Hewr, not from the person.) Your work here is done, but the app has also changed meanwhile, and the two do not work together yet.
 Fix it so that both do. This is what \`pnpm run check\` reports:\n${output}`;
 
-const unready = (output: string | null, strangers: string[], advice: string[], pictures: string[]) =>
+const unready = (output: string | null, strangers: string[], advice: string[], look: Look) =>
   [
     "(This is from Hewr, not from the person.) Your work here is nearly done. Hewr looked at it before it becomes part of the app.",
     output !== null && `It does not pass its check. Mend that first. This is what \`pnpm run check\` reports:\n${output}`,
@@ -234,13 +235,18 @@ const unready = (output: string | null, strangers: string[], advice: string[], p
       `This would not work, or get slow:\n${advice.map((one) => `- ${one}`).join("\n")}
 Mend what can't work. For a question to the database that is slow, add an index in a new step in \`server/migrations\`; a step you made for this same message may be
 changed instead. Leave it as it is when that table will always stay small.`,
-    pictures.length &&
-      `With this come pictures of how it looks now, on a phone and on a computer. They are of a copy with nothing saved in it, where Hewr became the owner if it asks for one, so
-lists from the server are empty. Only the first screen is on them, and a long one is cut off at the bottom: that is no mistake.
+    look.screens.length &&
+      `With this come pictures of how it looks now, each screen on a phone and on a computer, in this order:
+${look.screens.map(({ name, files }) => `- ${name}: ${files.join(", ")}`).join("\n")}
+They are of a copy with nothing saved in it but your own examples, where Hewr signed in as the owner if that was asked for. A long screen is cut off at the bottom: that is no mistake.
 Look as a strict designer who has to sign this off, with "How it looks" beside you. Mend what you see: things cut off, overlapping, out of line or hard to read, a screen that is
-bare or crowded, a phone screen that is only a squeezed computer screen, and what makes it look like any other app. Keep to what this message was about. If it is good, leave it.`,
-    !output && !strangers.length && !advice.length && "If there is nothing to mend, change nothing, and only say in one short sentence that you looked it over.",
-    "Change nothing else, run `pnpm run check` again if you changed something, and say in at most one short sentence, without technical words, that you made the app ready.",
+bare or crowded, a phone screen that is only a squeezed computer screen, and what makes it look like any other app. Look as the person who uses it too: does each screen open
+on what they came for, or on an empty part while something waits for them in another? Keep to what this message was about. If it is good, leave it.`,
+    look.problems.length &&
+      `This went wrong while the pictures were taken. Mend it if it is the app's mistake; if only your example or your directions were wrong, leave it:\n${look.problems.map((one) => `- ${one}`).join("\n")}`,
+    !output && !strangers.length && !advice.length && "If there is nothing to mend, change nothing, and only say so in one short sentence.",
+    look.screens.length && "These pictures are all you have seen. So say only of these screens that you looked at them, by what the person would call them, and never that you looked at the whole app.",
+    "Change nothing else, run `pnpm run check` again if you changed something, and say in at most one short sentence, without technical words, what you made better for them.",
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -261,9 +267,9 @@ const checked = (chat: string, cwd: string) =>
 /** Another look takes the AI half a minute or so and some of the person's plan, so a small change, like another word or colour, goes without. */
 // ponytail: counts lines, which says little about how much is different on screen. Compare pictures from before and after if it looks too often or too rarely.
 const WORTH_A_LOOK = 25;
-const pictured = Effect.fnUntraced(function* (chat: string, cwd: string, base: string) {
-  if (!canLook() || (yield* git.newOnScreen(cwd, base)) < WORTH_A_LOOK) return [];
-  return yield* asStep(chat, "read", "Looking at how it turned out", lookAt(cwd), () => true);
+const pictured = Effect.fnUntraced(function* (chat: string, cwd: string, base: string, tour: Tour | null) {
+  if (!canLook() || (yield* git.newOnScreen(cwd, base)) < WORTH_A_LOOK) return NOTHING;
+  return yield* asStep(chat, "read", "Looking at how it turned out", lookAt(cwd, tour ?? toTour(null)), () => true);
 });
 
 /**
@@ -281,18 +287,18 @@ const improve = (project: ProjectRow, chat: ChatRow, cwd: string, held: Work, ba
       const output = yield* checked(chat.id, cwd);
       const works = output === null;
       const nothing = Effect.succeed<string[]>([]);
-      const [strangers, advice, pictures] = yield* Effect.all(
-        [works ? strangersIn(cwd) : nothing, tries ? nothing : adviceOn(project, cwd), works && !looked ? pictured(chat.id, cwd, base) : nothing],
+      const [strangers, advice, look] = yield* Effect.all(
+        [works ? strangersIn(cwd) : nothing, tries ? nothing : adviceOn(project, cwd), works && !looked ? pictured(chat.id, cwd, base, held.tour) : Effect.succeed(NOTHING)],
         { concurrency: 3 },
       );
       looked ||= works;
       const fine = works && !strangers.length && !advice.length;
-      if (fine && !pictures.length) return null;
+      if (fine && !look.screens.length) return null;
       if (fine) good = yield* git.stateOf(cwd);
       const problem =
         !fine && tries === 2
           ? ({ code: "failed", text: "Hewr checked this, and something in it doesn’t work yet." } satisfies AgentProblem)
-          : yield* converse(project, chats.get(chat.id) ?? chat, cwd, held, unready(output, strangers, advice, pictures), undefined, pictures);
+          : yield* converse(project, chats.get(chat.id) ?? chat, cwd, held, unready(output, strangers, advice, look), undefined, look.screens.flatMap(({ files }) => files));
       if (problem && good) yield* git.putBack(cwd, good);
       else if (problem) return problem;
       if (good && (yield* git.stateOf(cwd)) === good) return null;
@@ -304,6 +310,7 @@ const join = (project: ProjectRow, chat: ChatRow, cwd: string, held: Work, label
   Effect.gen(function* () {
     const { id } = chat;
     held.ask ??= takeAsk(cwd); // Left behind when Hewr was closed halfway.
+    takeTour(cwd);
     const app = copies.appLock(project.id);
     while (true) {
       if (Deferred.isDoneUnsafe(held.stop)) return STOPPED;
@@ -365,6 +372,7 @@ const combine = Effect.fnUntraced(function* (project: ProjectRow, chat: ChatRow,
 const converse = (project: ProjectRow, chat: ChatRow, cwd: string, held: Work, prompt: string, asked = Number.MAX_SAFE_INTEGER, pictures: string[] = []) =>
   Effect.gen(function* () {
     takeAsk(cwd); // An old question, from work that was cut off.
+    takeTour(cwd);
     const known = sessions.of(chat.id);
     const choice = yield* providers.choose(chat.model ?? project.model ?? settings.get().model, known[0]?.provider);
     const speakWith = (session: string | null, seen: number) =>
@@ -377,7 +385,12 @@ const converse = (project: ProjectRow, chat: ChatRow, cwd: string, held: Work, p
     // Whichever is first ends the other, and only then does this go on: files are not saved while the AI still writes.
     Effect.raceFirst(Deferred.await(held.stop).pipe(Effect.as(STOPPED))),
     // Always taken away, so that it never becomes part of the app.
-    Effect.ensuring(Effect.sync(() => (held.ask = takeAsk(cwd) ?? held.ask))),
+    Effect.ensuring(
+      Effect.sync(() => {
+        held.ask = takeAsk(cwd) ?? held.ask;
+        held.tour = takeTour(cwd) ?? held.tour;
+      }),
+    ),
   );
 
 /** About 6,000 tokens. The AI can read the app itself, so this only has to say what people wanted and what they were told. */

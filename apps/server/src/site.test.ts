@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { Shoot } from "./look.ts";
 import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -45,6 +46,8 @@ const site = await import("./site.ts");
 const git = await import("./git.ts");
 const copies = await import("./copies.ts");
 const { strangersIn } = await import("./advice.ts");
+const { lookAt, setCamera } = await import("./look.ts");
+const { toTour } = await import("./tour.ts");
 const cloudflare = await import("./cloudflare.ts");
 const keeper = await import("./keeper.ts");
 const { isRisky, rehearse } = await import("./rehearse.ts");
@@ -706,6 +709,15 @@ test("the server a new app is told to make: it works as written, and a stranger 
   assert.equal(await run(copies.check(a.project.path)), null);
   assert.deepEqual(findings(a.project.path), []);
   assert.deepEqual(await run(strangersIn(a.project.path)), []);
+
+  // The AI's examples go in as from the owner, before the pictures are taken, and what the server refuses is told.
+  let shown = null as Shoot | null;
+  setCamera(async (what) => ((shown = what), [{ pictures: [{ size: "phone", data: (await (await fetch(`${what.url}/api/open/setup`)).text()) }], problems: [] }]));
+  const look = await run(lookAt(a.project.path, toTour({ examples: [{ call: "POST /api/staff", body: { role: "staff" } }, { call: "POST /api/open/sign-in", body: {} }] })));
+  assert.deepEqual(look.screens, [{ name: "First screen", files: ["node_modules/.hewr-look/1-phone.jpg"] }]);
+  assert.match(look.problems.join("\n"), /^POST \/api\/staff with \{"role":"staff"\} answered 404 .*\nPOST \/api\/open\/sign-in with \{\} answered 401 /, "the owner was let in, and there is no such address");
+  assert.equal(shown!.person.name, "Asha");
+  await assert.rejects(fetch(shown!.url), "it is gone afterwards");
 
   await a.publish();
   const ask = async (path: string, body?: object, token?: string, ip = "1.2.3.4") => {

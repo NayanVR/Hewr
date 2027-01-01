@@ -7,12 +7,21 @@ import { nodeEnv, serverRoot } from "./env.ts";
 import { prepareLocal } from "./local.ts";
 import { portFree } from "./preview.ts";
 import { removeFolder, start, stopped } from "./proc.ts";
+import type { Call, Screen, Tour } from "./tour.ts";
 
 /**
  * Takes pictures of an app, so that the AI sees what it made. Only a browser can, and the desktop app is one; without it there are no pictures.
- * Never of the preview the person uses: this runs the app once more, with nothing saved in it and without any keys, and throws that away.
+ * Never of the preview the person uses: this runs the app once more, with only the AI's own examples in it and without any keys, and throws that away.
  */
-export type Camera = (url: string) => Promise<{ name: string; data: string }[]>;
+export type Shoot = { url: string; screens: Screen[]; saved: Tour["saved"]; /** Who to sign in as. */ person: typeof PERSON };
+export type Shot = { /** One for each size, such as "phone". */ pictures: { size: string; data: string }[]; problems: string[] };
+/** Gives back one shot for each screen. */
+export type Camera = (what: Shoot) => Promise<Shot[]>;
+const PERSON = { name: "Asha", password: "only-for-a-picture-1" };
+/** What the AI is shown. `problems`: what went wrong on the way, in words for the AI. */
+export type Look = { screens: { name: string; files: string[] }[]; problems: string[] };
+export const NOTHING: Look = { screens: [], problems: [] };
+
 let camera: Camera | null = null;
 export const setCamera = (one: Camera) => void (camera = one);
 
@@ -48,25 +57,62 @@ const running = Effect.fnUntraced(function* (cwd: string, runtime: string | null
   return `http://127.0.0.1:${port}`;
 });
 
+/** Puts the AI's examples in the way the app itself would, as its owner. That also shows whether its server takes them. */
+async function fill(url: string, calls: Call[]) {
+  if (!calls.length) return [];
+  const ask = (method: string, path: string, body: unknown, token?: string) =>
+    fetch(new URL(path, url), {
+      method,
+      headers: { "content-type": "application/json", ...(token && { authorization: `Bearer ${token}` }) },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    });
+  const owner = await ask("POST", "/api/open/setup", { ...PERSON, code: "" }).then((answer) => answer.json()).catch(() => null);
+  const problems = [];
+  for (const { method, path, body } of calls) {
+    const said = await ask(method, path, body, owner?.token).then(
+      async (answer) => (answer.ok ? null : `${answer.status} ${(await answer.text()).slice(0, 200)}`),
+      () => "nothing",
+    );
+    if (said) problems.push(`${method} ${path} with ${JSON.stringify(body).slice(0, 200)} answered ${said}`);
+  }
+  return problems.slice(0, 5);
+}
+
 /** One at a time: each is a browser page and a dev server, and chats work side by side. */
 const one = Semaphore.makeUnsafe(1);
 
 /** The files with the pictures, seen from the app's folder. None when it can't be done: that never keeps work from joining the app. */
-export const lookAt = (cwd: string) =>
+export const lookAt = (cwd: string, { screens, calls, saved }: Tour) =>
   Effect.gen(function* () {
-    if (!camera) return [];
+    if (!camera) return NOTHING;
     const runtime = hasServer(cwd) ? yield* prepareLocal : null;
     const take = camera;
-    const pictures = yield* Effect.flatMap(running(cwd, runtime), (url) => Effect.tryPromise(() => take(url))).pipe(Effect.scoped, Effect.timeout("45 seconds"));
+    const { shots, refused } = yield* Effect.flatMap(running(cwd, runtime), (url) =>
+      Effect.tryPromise(async () => {
+        const refused = await fill(url, calls);
+        return { refused, shots: await take({ url, screens, saved, person: PERSON }) };
+      }),
+    ).pipe(Effect.scoped, Effect.timeout("75 seconds"));
     const album = join(cwd, ALBUM);
     rmSync(album, { recursive: true, force: true });
     mkdirSync(album, { recursive: true });
-    return pictures.map(({ name, data }) => {
-      writeFileSync(join(album, `${name}.jpg`), Buffer.from(data, "base64"));
-      return `${ALBUM}/${name}.jpg`;
-    });
+    // Two addresses can show the same thing. One picture of it is enough, and it is not taken for another screen.
+    const seen = shots.map(({ pictures }) => pictures.map(({ data }) => data).join());
+    const names = (index: number) => screens.filter((_, other) => seen[other] === seen[index]).map(({ name }) => name).join(", also as ");
+    return {
+      screens: shots.flatMap(({ pictures }, index) => seen.indexOf(seen[index]!) < index ? [] : [{
+        name: names(index),
+        files: pictures.map(({ size, data }) => {
+          const file = `${ALBUM}/${index + 1}-${size}.jpg`;
+          writeFileSync(join(cwd, file), Buffer.from(data, "base64"));
+          return file;
+        }),
+      }]),
+      problems: [...refused, ...shots.flatMap(({ problems }, index) => problems.map((one) => `${screens[index]!.name}: ${one}`))],
+    } satisfies Look;
   }).pipe(
     one.withPermit,
-    Effect.catchCause((cause) => Effect.sync(() => (console.warn("No picture of the app:", cause), [] as string[]))),
+    Effect.catchCause((cause) => Effect.sync(() => (console.warn("No picture of the app:", cause), NOTHING))),
   );
 export const canLook = () => camera !== null;
